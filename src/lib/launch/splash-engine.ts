@@ -39,6 +39,13 @@ let cachedSparkleCanvas: HTMLCanvasElement | null = null;
 
 const SPRITE_SIZE = 64; // 64x64 canvas sprite with center at (32, 32), radius 32
 
+/** Test/teardown helper: drop the module-level sprite caches. */
+export function resetParticleSpriteCaches(): void {
+  cachedDustCanvas = null;
+  cachedCoinCanvas = null;
+  cachedSparkleCanvas = null;
+}
+
 function getDustSprite(): HTMLCanvasElement | null {
   if (typeof document === 'undefined') return null;
   if (!cachedDustCanvas) {
@@ -145,6 +152,11 @@ export function drawCoin(ctx: CanvasRenderingContext2D, p: Particle) {
     ctx.fill();
   }
   
+  // The cached-sprite branch leaves the sprite's path open. Start a fresh
+  // rim path explicitly or ctx.stroke() redraws a ghost of the sprite arc.
+  ctx.beginPath();
+  ctx.arc(0, 0, p.size, 0, Math.PI * 2);
+
   // Constant colour strings + globalAlpha: no per-frame rgba() template allocation.
   ctx.strokeStyle = COIN_RIM_COLOR;
   ctx.globalAlpha = p.opacity * 0.5;
@@ -327,4 +339,22 @@ export function acquireParticle(pool: Particle[]): Particle | null {
 
 export function releaseParticle(pool: Particle[], p: Particle) {
   p.active = false;
+}
+
+/** Dust spawn cadence in 60fps-frame equivalents (~50ms at any refresh rate). */
+export const DUST_SPAWN_INTERVAL = 3;
+
+/**
+ * Time-based dust spawn scheduler. `dt` is normalized to 60fps frame
+ * equivalents, so a 144Hz display no longer spawns 2.4x as many particles.
+ */
+export function advanceDustSpawn(
+  accum: number,
+  dt: number
+): { accum: number; spawn: boolean } {
+  const next = accum + dt;
+  if (next >= DUST_SPAWN_INTERVAL) {
+    return { accum: next - DUST_SPAWN_INTERVAL, spawn: true };
+  }
+  return { accum: next, spawn: false };
 }
