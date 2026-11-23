@@ -54,6 +54,24 @@ describe('scanned receipt + verified SMS builders', () => {
     expect(e.tax).toBeUndefined();
   });
 
+  it('carries FX metadata onto the scanned receipt entry', () => {
+    const e = buildScannedReceiptEntry({
+      amount: 100,
+      merchant: 'Shop',
+      category: 'food',
+      currency: 'ZAR',
+      originalAmount: 5.4,
+      originalCurrency: 'USD',
+    });
+    expect(e.currency).toBe('ZAR');
+    expect(e.originalAmount).toBe(5.4);
+    expect(e.originalCurrency).toBe('USD');
+  });
+
+  it('formats todayIso from the local calendar date', () => {
+    expect(todayIso(new Date(2026, 10, 24, 1, 0, 0))).toBe('2026-11-24');
+  });
+
   it('builds an imported expense for a verified SMS', () => {
     const e = buildVerifiedSmsExpense({ amount: 99, merchant: 'Shoprite', category: 'food', date: '2026-02-01' });
     expect(e.source).toBe('import');

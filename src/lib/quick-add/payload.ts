@@ -1,6 +1,8 @@
 // src/lib/quick-add/payload.ts
 // Pure builders for the Quick Add save path — no React, no DB, table-testable.
 import type { ExpenseCategory, IncomeCategory, ReceiptLineItem } from '@/lib/types/budget';
+import type { CurrencyCode } from '@/lib/utils/currency';
+import { toISODate } from '@/lib/utils/date';
 
 export interface ManualExpenseInput {
   amount: number;
@@ -20,9 +22,9 @@ export interface ManualIncomeInput {
   date?: string;
 }
 
-/** Today's date as YYYY-MM-DD in local time. */
+/** Today's date as YYYY-MM-DD in local time (not the UTC slice). */
 export function todayIso(now: Date = new Date()): string {
-  return now.toISOString().split('T')[0];
+  return toISODate(now);
 }
 
 /** Build the expense payload Quick Add hands to the store. */
@@ -66,6 +68,12 @@ export interface ScannedReceiptInput {
   lineItems?: ReceiptLineItem[];
   /** Raw tax field from the scan form (string or number). */
   tax?: string | number;
+  /** Currency the saved `amount` is denominated in (the user's board currency). */
+  currency?: CurrencyCode;
+  /** Receipt total exactly as printed, before FX conversion. */
+  originalAmount?: number;
+  /** Currency of `originalAmount`. */
+  originalCurrency?: CurrencyCode;
 }
 
 /** Round to cents and parse the optional tax field. */
@@ -90,6 +98,13 @@ export function buildScannedReceiptEntry(input: ScannedReceiptInput) {
     note: 'Scanned receipt photo',
     lineItems: input.lineItems,
     tax: parseTaxValue(input.tax),
+    ...(input.currency ? { currency: input.currency } : {}),
+    ...(input.originalAmount !== undefined
+      ? {
+          originalAmount: input.originalAmount,
+          ...(input.originalCurrency ? { originalCurrency: input.originalCurrency } : {}),
+        }
+      : {}),
   };
 }
 
