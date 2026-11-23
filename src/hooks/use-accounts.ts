@@ -16,17 +16,18 @@ import { useCallback, useEffect, useState } from "react";
 import { useConvex, useMutation, useQuery } from "convex/react";
 import { useConvexAuth } from "@convex-dev/auth/react";
 import { api } from "../../convex/_generated/api";
+import type { Id } from "../../convex/_generated/dataModel";
 import { PERSONAL_ACCOUNT_ID } from "@/lib/types/accounts";
 import type { LocalAccountMeta } from "@/lib/types/accounts";
 import {
   switchAccount as localSwitch,
-  adoptRemoteBoardMap,
   getLocalAccounts,
   saveLocalAccount,
   removeLocalAccount,
   removeStashedAccount,
   getCurrentAccountId,
 } from "@/lib/db/accountStorage";
+import { applyRemoteBoard } from "@/lib/db/local-db";
 import {
   useDatabaseListener,
   useWizardProfile,
@@ -35,6 +36,31 @@ import {
 } from "./use-local-db";
 
 export { useDatabaseListener, useWizardProfile, useNetWorth, useDebtPayoff };
+
+/**
+ * Read-only active account id for consumers that only need the board scope key
+ * (e.g. the storage diagnostics modal's cloud-snapshot query). Kept separate
+ * from `useAccounts()` so a scope-only consumer does not subscribe to every
+ * account mutation/query. Falls back to the personal board when local storage
+ * is unavailable (offline mode / unit tests).
+ */
+export function useCurrentAccountId(): string {
+  const [accountId, setAccountId] = useState<string>(PERSONAL_ACCOUNT_ID);
+  useEffect(() => {
+    let cancelled = false;
+    getCurrentAccountId()
+      .then((id) => {
+        if (!cancelled) setAccountId(id);
+      })
+      .catch(() => {
+        if (!cancelled) setAccountId(PERSONAL_ACCOUNT_ID);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+  return accountId;
+}
 
 export interface AccountView extends LocalAccountMeta {
   hasLocalData: boolean;
@@ -58,7 +84,7 @@ export interface UseAccounts {
   createInviteToken: (accountId: string) => Promise<string>;
   redeemInviteToken: (token: string) => Promise<{ accountId: string; boardId: string }>;
   leaveAccount: (accountId: string) => Promise<void>;
-  removeMember: (accountId: string, userId: string) => Promise<void>;
+  removeMember: (accountId: string, userId: Id<"users">) => Promise<void>;
   renameAccount: (accountId: string, name: string) => Promise<void>;
   deleteAccount: (accountId: string) => Promise<void>;
   setDisplayName: (displayName: string) => Promise<void>;
@@ -260,10 +286,14 @@ export function useAccounts(): UseAccounts {
             updatedAt: number;
             data: Record<string, { value: unknown; updatedAt: number }> | null;
           } | null;
+          // Restore the local stash FIRST — it holds unsynced offline edits and
+          // their LWW clocks. The old adoptRemoteBoardMap path cleared both,
+          // silently discarding work that had never reached Convex.
+          await localSwitch(accountId);
           if (board?.data) {
-            await adoptRemoteBoardMap(meta, board.data);
-          } else {
-            await localSwitch(accountId);
+            // Overlay the remote board through the LWW merge: newer remote
+            // records win, local-only records and their timestamps survive.
+            await applyRemoteBoard(board.data);
           }
         } else {
           await localSwitch(accountId);
@@ -358,8 +388,10 @@ export function useAccounts(): UseAccounts {
   );
 
   const removeMember = useCallback(
-    async (accountId: string, userId: string) => {
-      await removeMut({ accountId, userId });
+    async (accountId: string, userId: Id<"users">) => {
+      // Single type boundary: the Convex mutation's `v.id("users")` validator
+      // remains the authoritative runtime check.
+      await removeMut({ accountId, userId: userId as Id<"users"> });
       refresh();
     },
     [removeMut, refresh],
