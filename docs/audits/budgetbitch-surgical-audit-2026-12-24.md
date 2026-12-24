@@ -72,3 +72,16 @@
 - `npm run typecheck` → exit 0.
 - `npm run lint` → exit 0 (0 errors, 4 pre-existing warnings in untouched test files).
 - `npm test` → 138 files / 789 tests passed (baseline before fixes: 137 files / 784 passed).
+
+## 6. Remediation Status (2026-12-24, post-audit)
+
+Plan: `docs/audits/budgetbitch-remediation-plan-2026-12-24.md`.
+
+| Finding | Status | Commit |
+|---|---|---|
+| Dangling timers (LIFF, notice-host, join, sms-confirm, settings, OCR) | fixed | `a334f5d`, `02992e0` |
+| Splash per-frame allocations + 784-LOC component | fixed — engine extracted (`src/lib/launch/splash-engine.ts`), constant fills | `7d30333` |
+| `use-local-db.ts` 13 copy-paste list hooks | fixed — `useCollectionStore` + `runSharedDelete`; 806 → 596 LOC | `c0581bb` |
+| Quick-add save payloads inside a 1,057-LOC hook | partially — builder extracted (`src/lib/quick-add/payload.ts`) | `9869925` |
+| `vitest.config.ts` hardcoded `maxWorkers: 4` | fixed — scales to CPU/RAM (4 forks on 3.8 GB caused 38 phantom 5 s timeouts) | (this change) |
+| God files: `data-backup-card.tsx` (603), `dashboard-shell.tsx` (547), 6 locale catalogs | open — size only, no correctness debt | — |
