@@ -21,6 +21,9 @@ export default defineConfig({
     exclude: ["tests/e2e/**", "node_modules/**", ".next/**", "convex/**"],
     pool: "forks",
     maxWorkers,
+    // These are full jsdom renders (dashboard shell, wizard, a11y axe): the
+    // slowest legitimately take ~6 s, so the 5 s default is too tight.
+    testTimeout: 15000,
   },
   resolve: {
     alias: {
