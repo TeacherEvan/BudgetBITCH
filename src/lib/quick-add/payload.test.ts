@@ -1,6 +1,6 @@
 // src/lib/quick-add/payload.test.ts
 import { describe, it, expect } from 'vitest';
-import { buildExpenseEntry, buildIncomeEntry, shouldSeedProfileIncome, todayIso } from './payload';
+import { buildExpenseEntry, buildIncomeEntry, shouldSeedProfileIncome, todayIso, buildScannedReceiptEntry, buildVerifiedSmsExpense, buildVerifiedSmsIncome, normaliseScanAmount, parseTaxValue } from './payload';
 
 describe('quick-add payload builders', () => {
   it('falls back to a named merchant when the note is empty', () => {
@@ -35,5 +35,35 @@ describe('quick-add payload builders', () => {
     expect(shouldSeedProfileIncome({ answers: { income: 0 } })).toBe(true);
     expect(shouldSeedProfileIncome({ answers: {} })).toBe(true);
     expect(shouldSeedProfileIncome({ answers: { income: 15000 } })).toBe(false);
+  });
+});
+
+describe('scanned receipt + verified SMS builders', () => {
+  it('rounds to cents and blanks an unparsable tax value', () => {
+    expect(normaliseScanAmount(12.3456)).toBe(12.35);
+    expect(parseTaxValue('abc')).toBeUndefined();
+    expect(parseTaxValue('')).toBeUndefined();
+    expect(parseTaxValue('3.5')).toBe(3.5);
+  });
+
+  it('names an unnamed receipt and keeps its line items', () => {
+    const e = buildScannedReceiptEntry({ amount: 45.5, merchant: '   ', category: 'food', lineItems: [] });
+    expect(e.merchant).toBe('Photo Receipt');
+    expect(e.source).toBe('receipt');
+    expect(e.lineItems).toEqual([]);
+    expect(e.tax).toBeUndefined();
+  });
+
+  it('builds an imported expense for a verified SMS', () => {
+    const e = buildVerifiedSmsExpense({ amount: 99, merchant: 'Shoprite', category: 'food', date: '2026-02-01' });
+    expect(e.source).toBe('import');
+    expect(e.note).toBe('Inbox SMS/Email');
+  });
+
+  it('builds a one-time imported income for a verified SMS', () => {
+    const i = buildVerifiedSmsIncome({ amount: 5000, merchant: 'Employer', category: 'other', date: '2026-02-01' }, 'salary');
+    expect(i.frequency).toBe('one_time');
+    expect(i.entrySource).toBe('import');
+    expect(i.source).toBe('Employer');
   });
 });

@@ -57,3 +57,70 @@ export function shouldSeedProfileIncome<T extends { answers?: { income?: number 
 ): profile is T {
   return Boolean(profile && (!profile.answers?.income || profile.answers.income === 0));
 }
+
+export interface ScannedReceiptInput {
+  amount: number;
+  merchant: string;
+  category: ExpenseCategory;
+  date?: string;
+  lineItems?: ReceiptLineItem[];
+  /** Raw tax field from the scan form (string or number). */
+  tax?: string | number;
+}
+
+/** Round to cents and parse the optional tax field. */
+export function normaliseScanAmount(amount: number): number {
+  return Math.round(amount * 100) / 100;
+}
+
+export function parseTaxValue(tax: string | number | undefined): number | undefined {
+  if (tax === undefined || tax === '') return undefined;
+  const n = typeof tax === 'number' ? tax : parseFloat(tax);
+  return Number.isFinite(n) ? n : undefined;
+}
+
+/** Build the expense entry a confirmed scanned receipt hands to the store. */
+export function buildScannedReceiptEntry(input: ScannedReceiptInput) {
+  return {
+    amount: normaliseScanAmount(input.amount),
+    merchant: input.merchant.trim() || 'Photo Receipt',
+    category: input.category,
+    date: input.date ?? todayIso(),
+    source: 'receipt' as const,
+    note: 'Scanned receipt photo',
+    lineItems: input.lineItems,
+    tax: parseTaxValue(input.tax),
+  };
+}
+
+export interface VerifiedSmsInput {
+  amount: number;
+  merchant: string;
+  category: ExpenseCategory | IncomeCategory;
+  date: string;
+}
+
+/** Build the expense entry a confirmed Inbox SMS/email hands to the store. */
+export function buildVerifiedSmsExpense(input: VerifiedSmsInput) {
+  return {
+    amount: input.amount,
+    merchant: input.merchant,
+    category: input.category as ExpenseCategory,
+    date: input.date,
+    source: 'import' as const,
+    note: 'Inbox SMS/Email',
+  };
+}
+
+/** Build the income entry a confirmed Inbox SMS/email hands to the store. */
+export function buildVerifiedSmsIncome(input: VerifiedSmsInput, category: IncomeCategory) {
+  return {
+    amount: input.amount,
+    source: input.merchant,
+    category,
+    frequency: 'one_time' as const,
+    date: input.date,
+    note: 'Inbox SMS/Email',
+    entrySource: 'import' as const,
+  };
+}
