@@ -1,7 +1,7 @@
 // hooks/use-local-db.ts
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
+import { useState, useEffect, useCallback } from 'react';
 import type { 
   WizardProfile, 
   ExpenseEntry, 
@@ -53,7 +53,6 @@ import {
   getCriticalExpenseCommitment,
   generateId,
 } from '@/lib/db/local-db';
-import { BOARD_CHANGED_EVENT, type BoardChangedDetail } from '@/lib/types/budget';
 import { useCollectionStore, runSharedDelete } from './use-collection-store';
 import { useDatabaseListener, useRequestSeq } from './db-listener';
 

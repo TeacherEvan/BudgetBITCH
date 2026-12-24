@@ -11,9 +11,9 @@ describe('quick-add payload builders', () => {
   });
 
   it('keeps line items only for receipt-sourced expenses', () => {
-    const withLines = buildExpenseEntry({ amount: 12, note: 'Shop', category: 'groceries', source: 'receipt', lineItems: [] });
+    const withLines = buildExpenseEntry({ amount: 12, note: 'Shop', category: 'food', source: 'receipt', lineItems: [] });
     expect(withLines.lineItems).toEqual([]);
-    const manual = buildExpenseEntry({ amount: 12, note: 'Shop', category: 'groceries', source: 'manual', lineItems: [] });
+    const manual = buildExpenseEntry({ amount: 12, note: 'Shop', category: 'food', source: 'manual', lineItems: [] });
     expect(manual.lineItems).toBeUndefined();
   });
 
