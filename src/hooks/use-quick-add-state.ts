@@ -12,6 +12,7 @@ import { useInboxPermission } from '@/hooks/use-inbox-permission';
 import { parseSMS, getBestCandidate } from '@/lib/sms-parser';
 import { repeatExpense } from '@/lib/db/stores/expenses-store';
 import { parseManualEntry, findRepeatCandidate } from '@/lib/quick-add/parse-entry';
+import { buildExpenseEntry, buildIncomeEntry, shouldSeedProfileIncome } from '@/lib/quick-add/payload';
 import { preprocessReceiptImage } from '@/lib/receipt/image-preprocessor';
 import { playSuccessChime } from '@/lib/audio/sound-fx';
 import { mapCategory, reconcileLineItems } from '@/lib/receipt/map-category';
@@ -579,32 +580,31 @@ export function useQuickAddState(): QuickAddState {
       setLoading(true);
       if (isExpense) {
         // Record Expense
-        await addExpense({
-          amount: amountVal,
-          merchant: noteVal || 'Quick Expense',
-          category: detectedCategory,
-          date: new Date().toISOString().split('T')[0],
-          source: entrySource,
-          note: noteVal || undefined,
-          lineItems: entrySource === 'receipt' ? scannedLineItems : undefined,
-        });
+        await addExpense(
+          buildExpenseEntry({
+            amount: amountVal,
+            note: noteVal,
+            category: detectedCategory,
+            source: entrySource,
+            lineItems: scannedLineItems,
+          }),
+        );
         setToast({ show: true, message: t('successAdded'), type: 'success' });
         haptic.trigger('success');
         playSuccessChime();
       } else {
         // Record Income Log
-        await addIncome({
-          amount: amountVal,
-          source: noteVal || 'Quick Income',
-          category: incomeCategory,
-          frequency: 'one_time',
-          date: new Date().toISOString().split('T')[0],
-          note: noteVal || undefined,
-          entrySource: entrySource === 'import' ? 'import' : 'manual',
-        });
+        await addIncome(
+          buildIncomeEntry({
+            amount: amountVal,
+            note: noteVal,
+            category: incomeCategory,
+            source: entrySource === 'import' ? 'import' : 'manual',
+          }),
+        );
 
         // Seed profile baseline monthly income only if currently unset/0 (prevents cumulative drift on one-time bonuses)
-        if (profile && (!profile.answers?.income || profile.answers.income === 0)) {
+        if (shouldSeedProfileIncome(profile)) {
           await saveProfile({
             ...profile,
             answers: {
