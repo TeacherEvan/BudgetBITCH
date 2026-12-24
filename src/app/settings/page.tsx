@@ -1,7 +1,7 @@
 // app/settings/page.tsx
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from 'next-intl';
 import {
@@ -62,11 +62,19 @@ export default function SettingsPage() {
   // `window.close()` is a no-op for any tab the script did not open, so the
   // button used to do nothing at all in a normal browser. Only offer it where
   // it can actually work, and tell the user when it cannot.
+  const closeProbeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (closeProbeTimer.current) clearTimeout(closeProbeTimer.current);
+    },
+    [],
+  );
   const handleCloseApp = () => {
     const before = Date.now();
     window.close();
     // If we are still alive a tick later the platform refused to close us.
-    setTimeout(() => {
+    if (closeProbeTimer.current) clearTimeout(closeProbeTimer.current);
+    closeProbeTimer.current = setTimeout(() => {
       if (Date.now() - before >= 0 && !window.closed) {
         notify('Your browser will not let the app close this window — close the tab manually.', 'info');
       }
