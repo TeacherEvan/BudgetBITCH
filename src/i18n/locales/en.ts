@@ -659,6 +659,10 @@ export const en = {
     extractBtn: "Scrape & Auto-Fill",
     close: "Close",
   },
+  support: {
+    cta: "Support this project",
+    newTab: "Opens in a new tab",
+  },
 };
 
 export type LocaleMessages = typeof en;

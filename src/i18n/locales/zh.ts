@@ -625,5 +625,9 @@ export const zh: LocaleMessages = {
     pasteSmsPlaceholder: "粘贴银行提醒，例如 \"已在 STARBUCKS 刷卡 $45.50，卡号 1234，日期 08/01/2026\"",
     extractBtn: "提取并自动填写",
     close: "关闭",
-  }
+  },
+  support: {
+    cta: "支持这个项目",
+    newTab: "在新标签页中打开",
+  },
 };

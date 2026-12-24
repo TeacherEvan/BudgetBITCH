@@ -31,6 +31,7 @@ import { AccountSettingsCard } from '@/components/settings/account-settings-card
 import { PreferenceSettingsCard } from '@/components/settings/preference-settings-card';
 import { PartnerSharingCard } from '@/components/settings/partner-sharing-card';
 import { DataBackupCard } from '@/components/settings/data-backup-card';
+import { SupportCard } from '@/components/settings/support-card';
 import { notify } from '@/lib/ui/notice';
 
 import { BugReportModal } from '@/components/bug-report/bug-report-modal';
@@ -216,6 +217,9 @@ export default function SettingsPage() {
               </Button>
             </div>
           </section>
+
+          {/* Support link — a single outbound link to the shared donation hub. */}
+          <SupportCard />
 
           {/* Admin Dashboard view (visible to ewieboth@gmail.com) */}
           {isAdmin && (

@@ -625,5 +625,9 @@ export const pt: LocaleMessages = {
     pasteSmsPlaceholder: "Cole um alerta bancário ex. \"Pago $45.50 na STARBUCKS cartão 1234 em 08/01/2026\"",
     extractBtn: "Extrair e preencher",
     close: "Fechar",
-  }
+  },
+  support: {
+    cta: "Apoie este projeto",
+    newTab: "Abre em uma aba nova",
+  },
 };

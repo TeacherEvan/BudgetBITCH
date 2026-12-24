@@ -659,4 +659,8 @@ export const es: LocaleMessages = {
     extractBtn: "Extraer y completar",
     close: "Cerrar",
   },
+  support: {
+    cta: "Apoya este proyecto",
+    newTab: "Se abre en una pestaña nueva",
+  },
 };
