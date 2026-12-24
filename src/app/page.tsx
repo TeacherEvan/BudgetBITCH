@@ -35,8 +35,12 @@ export default function Home() {
 
   useEffect(() => {
     if (typeof window === 'undefined') return;
-    setSplashDismissed(sessionStorage.getItem('bb:splash-seen') === 'true');
-    setLocaleChosen(Boolean(localStorage.getItem(LANGUAGE_STORAGE_KEY)));
+    try {
+      setSplashDismissed(sessionStorage.getItem('bb:splash-seen') === 'true');
+      setLocaleChosen(Boolean(localStorage.getItem(LANGUAGE_STORAGE_KEY)));
+    } catch {
+      // Storage blocked (private mode / sandbox) — fall back to showing the modal.
+    }
   }, []);
 
   const showLanguageModal =

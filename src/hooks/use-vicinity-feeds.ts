@@ -23,6 +23,9 @@ export function useVicinityFeeds(locale: string): VicinityFeedResult {
   const [lastUpdated, setLastUpdated] = useState<number | null>(null);
   const isFetchingRef = useRef(false);
   const clearTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  // Monotonic request token: a newer fetch (or unmount) invalidates older ones
+  // so a slow response cannot setState after unmount or overwrite fresher data.
+  const requestSeqRef = useRef(0);
 
   const fetchNews = useCallback(async () => {
     if (!location || isFetchingRef.current) {
@@ -34,6 +37,7 @@ export function useVicinityFeeds(locale: string): VicinityFeedResult {
     }
 
     isFetchingRef.current = true;
+    const seq = ++requestSeqRef.current;
 
     try {
       setLoading(true);
@@ -52,6 +56,8 @@ export function useVicinityFeeds(locale: string): VicinityFeedResult {
       if (!res.ok) throw new Error('Failed to fetch vicinity news');
 
       const data = await res.json();
+      if (seq !== requestSeqRef.current) return;
+
       const sorted = (data.items || []).sort((a: NewsItem, b: NewsItem) => {
         if (a.actionable && !b.actionable) return -1;
         if (!a.actionable && b.actionable) return 1;
@@ -62,25 +68,42 @@ export function useVicinityFeeds(locale: string): VicinityFeedResult {
       setLastUpdated(Date.now());
       setError(null);
 
-      localStorage.setItem(CACHE_KEY, JSON.stringify({ items: sorted, timestamp: Date.now(), locale }));
+      try {
+        localStorage.setItem(CACHE_KEY, JSON.stringify({ items: sorted, timestamp: Date.now(), locale }));
+      } catch {
+        // Quota exceeded or storage blocked (private mode) — cache is best-effort.
+      }
     } catch {
+      if (seq !== requestSeqRef.current) return;
       setError('Failed to load news');
-      const cached = localStorage.getItem(CACHE_KEY);
-      if (cached) {
-        try {
+      try {
+        const cached = localStorage.getItem(CACHE_KEY);
+        if (cached) {
           const { items, timestamp } = JSON.parse(cached);
           if (Date.now() - timestamp < CACHE_TTL * 2) {
             setItems(items.slice(0, 10));
           }
-        } catch {
-          // ignore corrupted local storage cache
         }
+      } catch {
+        // ignore blocked storage / corrupted local storage cache
       }
     } finally {
-      setLoading(false);
-      isFetchingRef.current = false;
+      if (seq === requestSeqRef.current) {
+        setLoading(false);
+        isFetchingRef.current = false;
+      }
     }
   }, [location, locale, country]);
+
+  // Invalidate any in-flight request on unmount so it cannot setState afterwards.
+  useEffect(() => {
+    const seqRef = requestSeqRef;
+    const fetchingRef = isFetchingRef;
+    return () => {
+      seqRef.current++;
+      fetchingRef.current = false;
+    };
+  }, []);
 
   // Use a ref to track if we've already fetched for the current location
   const fetchedLocationRef = useRef<string | null>(null);

@@ -24,7 +24,8 @@ type QueuedPush = { data: Record<string, { value: unknown; updatedAt: number }>;
 function readQueue(): QueuedPush[] {
   if (typeof window === 'undefined') return [];
   try {
-    return JSON.parse(localStorage.getItem(BOARD_QUEUE_KEY) || '[]');
+    const parsed: unknown = JSON.parse(localStorage.getItem(BOARD_QUEUE_KEY) || '[]');
+    return Array.isArray(parsed) ? (parsed as QueuedPush[]) : [];
   } catch {
     return [];
   }

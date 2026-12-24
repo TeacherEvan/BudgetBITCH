@@ -88,7 +88,11 @@ export default function SettingsPage() {
 
   const [lastSync, setLastSync] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('budgetbitch:lastSync');
+      try {
+        return localStorage.getItem('budgetbitch:lastSync');
+      } catch {
+        return null;
+      }
     }
     return null;
   });

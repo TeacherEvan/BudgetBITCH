@@ -61,7 +61,8 @@ export interface UseAccountSync {
 function getQueue(): QueuedPush[] {
   if (typeof window === "undefined") return [];
   try {
-    return JSON.parse(localStorage.getItem(BOARD_QUEUE_KEY) || "[]");
+    const parsed: unknown = JSON.parse(localStorage.getItem(BOARD_QUEUE_KEY) || "[]");
+    return Array.isArray(parsed) ? (parsed as QueuedPush[]) : [];
   } catch (err) {
     console.warn("Failed to parse account board sync queue from localStorage:", err);
     return [];
@@ -173,6 +174,17 @@ export function useAccountSync(): UseAccountSync {
       cancelled = true;
     };
   }, [resolveActiveBoard]);
+
+  // Cancel a pending debounced push when the hook unmounts so the timer cannot
+  // fire after unmount (network write + setState against a dead component).
+  useEffect(() => {
+    return () => {
+      if (pushTimer.current) {
+        clearTimeout(pushTimer.current);
+        pushTimer.current = null;
+      }
+    };
+  }, []);
 
   // Reset lastAppliedAt and clear pending push timers when boardId switches.
   useEffect(() => {

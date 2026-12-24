@@ -25,4 +25,16 @@ describe('WeeklyReflectionCard', () => {
     expect(mockSaveReflection).toHaveBeenCalled();
     expect(screen.getByText(/Thank you for checking in with yourself/)).toBeInTheDocument();
   });
+
+  it('clears the auto-dismiss timer on unmount', () => {
+    const clearSpy = vi.spyOn(globalThis, 'clearTimeout');
+    const { unmount } = render(<WeeklyReflectionCard />);
+
+    fireEvent.click(screen.getByText('Save Reflection'));
+    const callsAfterSubmit = clearSpy.mock.calls.length;
+    unmount();
+
+    expect(clearSpy.mock.calls.length).toBeGreaterThan(callsAfterSubmit);
+    clearSpy.mockRestore();
+  });
 });

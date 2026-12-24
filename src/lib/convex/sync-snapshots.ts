@@ -272,7 +272,10 @@ export async function syncDailySnapshot(): Promise<{ success: boolean; date: str
 export function registerSyncWorker() {
   if (
     typeof window !== 'undefined' &&
-    'serviceWorker' in navigator &&
+    typeof navigator !== 'undefined' &&
+    // Property presence alone is not enough — it can be defined yet undefined
+    // in browsers/webviews without Service Worker support.
+    Boolean(navigator.serviceWorker) &&
     // In-app webviews (LINE, WhatsApp, etc.) often break the SW + cookie auth;
     // skip registration there to avoid hijacked fetches and stale shells.
     !/Line\/|WhatsApp|FBAN|FBAV|Instagram|LinkedInApp|Telegram/i.test(

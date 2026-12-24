@@ -21,9 +21,15 @@ export function PWARegister() {
   useEffect(() => {
     registerSyncWorker();
     void requestPersistentStorage();
-    navigator.serviceWorker.addEventListener('message', handleServiceWorkerMessage);
+    // Browsers/webviews without Service Worker support (or insecure contexts)
+    // have no usable `navigator.serviceWorker`; touching it would crash the
+    // root tree. Presence of the property alone is not enough (it can be
+    // defined yet undefined).
+    const serviceWorker = navigator.serviceWorker;
+    if (!serviceWorker) return;
+    serviceWorker.addEventListener('message', handleServiceWorkerMessage);
     return () => {
-      navigator.serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
+      serviceWorker.removeEventListener('message', handleServiceWorkerMessage);
     };
   }, []);
 

@@ -1,7 +1,7 @@
 // src/components/dashboard/weekly-reflection-card.tsx
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Heart, Send, CheckCircle2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
@@ -14,6 +14,13 @@ export function WeeklyReflectionCard() {
   const [celebration, setCelebration] = useState('');
   const [intention, setIntention] = useState('');
   const [submitted, setSubmitted] = useState(false);
+  const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+    };
+  }, []);
 
   if (!reflectionDue || dismissed) return null;
 
@@ -25,7 +32,8 @@ export function WeeklyReflectionCard() {
       focalIntention: intention || 'Keep discretionary burn paced',
     });
     setSubmitted(true);
-    setTimeout(() => {
+    if (dismissTimerRef.current) clearTimeout(dismissTimerRef.current);
+    dismissTimerRef.current = setTimeout(() => {
       setDismissed(true);
     }, 2500);
   };
