@@ -45,13 +45,14 @@ export default function JoinPage() {
     // Wait for auth to resolve; unauthenticated users are redirected above.
     if (authLoading || !isAuthenticated) return;
     let active = true;
+    let navTimer: ReturnType<typeof setTimeout> | undefined;
     (async () => {
       try {
         await redeemInviteToken(code);
         if (!active) return;
         setStatus('done');
         // Head to the dashboard (now switched to the joined account).
-        setTimeout(() => router.push('/dashboard'), 900);
+        navTimer = setTimeout(() => router.push('/dashboard'), 900);
       } catch (e) {
         if (!active) return;
         setStatus('error');
@@ -60,6 +61,7 @@ export default function JoinPage() {
     })();
     return () => {
       active = false;
+      if (navTimer) clearTimeout(navTimer);
     };
   }, [code, status, authLoading, isAuthenticated, redeemInviteToken, router, t]);
 
