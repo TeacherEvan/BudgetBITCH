@@ -277,6 +277,10 @@ export async function executePurge(
     for (const acc of ownedAccounts) {
       if (acc.boardId) {
         await destroyBoard(ctx, acc.boardId, userId, counts, state);
+        // Budget exhausted mid-board: keep the account row so a continuation
+        // can still reach (and finish destroying) its board. Deleting it now
+        // would orphan the remaining board rows forever.
+        if (state.exhausted) break;
       }
       await ctx.db.delete(acc._id);
       counts.accounts += 1;
@@ -298,6 +302,8 @@ export async function executePurge(
       if (board) {
         if (board.ownerId === userId) {
           await destroyBoard(ctx, row.boardId, userId, counts, state);
+          // Stop touching this batch once the transaction budget is spent.
+          if (state.exhausted) break;
         } else {
           await ctx.db.patch(board._id, {
             members: board.members.filter((m: Id<"users">) => m !== userId),
@@ -347,6 +353,7 @@ export async function executePurge(
       }
       if (batch.length < 250) break;
     }
+    if (state.exhausted) break;
 
     if (!partnerStillLinked) {
       // Purge sharded ledger rows for orphaned couple board
@@ -374,6 +381,7 @@ export async function executePurge(
         }
         if (batch.length < 250) break;
       }
+      if (state.exhausted) break;
 
       await ctx.db.delete(board._id);
       counts.sharedBoards += 1;

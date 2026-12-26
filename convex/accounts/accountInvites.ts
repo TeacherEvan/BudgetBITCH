@@ -300,6 +300,26 @@ export const acceptInvite = mutation({
       .unique();
     if (!board) throw new ConvexError("Board not found");
 
+    // Already a member (accepted another invite to this board, or joined via
+    // token): never insert a duplicate boardMembers row — a duplicate silently
+    // survives member removal and leaves the removed user authorized.
+    const existingMembership = await ctx.db
+      .query("boardMembers")
+      .withIndex("by_user_and_board", (q) =>
+        q.eq("userId", userId).eq("boardId", invite.boardId),
+      )
+      .first();
+    if (existingMembership) {
+      await ctx.db.patch(invite._id, { status: "accepted" });
+      return { success: true, alreadyMember: true };
+    }
+
+    // Same 7-day TTL as token invites: a targeted invite must not stay
+    // redeemable forever after the owner forgot about it.
+    if (Date.now() - invite.createdAt > SEVEN_DAYS_MS) {
+      throw new ConvexError("Invite has expired");
+    }
+
     // Insert the boardMember first, then check if we exceeded the cap.
     // If over cap, delete the just-inserted row and throw.
     const memberRowId = await ctx.db.insert("boardMembers", {
@@ -332,7 +352,7 @@ export const acceptInvite = mutation({
         joinedBoardIds: [...joined, invite.boardId],
       });
     }
-    return { success: true };
+    return { success: true, alreadyMember: false };
   },
 });
 
@@ -381,13 +401,15 @@ export const removeMember = mutation({
     }
     if (!acc.boardId) throw new ConvexError("Account has no shared board");
 
-    const memberRow = await ctx.db
+    const memberRows = await ctx.db
       .query("boardMembers")
       .withIndex("by_user_and_board", (q) =>
         q.eq("userId", target).eq("boardId", acc.boardId!),
       )
-      .first();
-    if (memberRow) await ctx.db.delete(memberRow._id);
+      .take(50);
+    // Remove every row: a historical duplicate would otherwise keep the
+    // removed member authorized.
+    for (const row of memberRows) await ctx.db.delete(row._id);
 
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, target);
@@ -433,13 +455,15 @@ export const leaveAccount = mutation({
     }
     if (!acc.boardId) throw new ConvexError("Account has no shared board");
 
-    const memberRow = await ctx.db
+    const memberRows = await ctx.db
       .query("boardMembers")
       .withIndex("by_user_and_board", (q) =>
         q.eq("userId", userId).eq("boardId", acc.boardId!),
       )
-      .first();
-    if (memberRow) await ctx.db.delete(memberRow._id);
+      .take(50);
+    // Remove every row: a historical duplicate would otherwise keep the
+    // departed member authorized.
+    for (const row of memberRows) await ctx.db.delete(row._id);
 
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, userId);
