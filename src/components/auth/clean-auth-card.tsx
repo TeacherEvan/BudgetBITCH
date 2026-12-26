@@ -2,6 +2,7 @@
 
 import { useState } from "react";
 import { useRouter } from "next/navigation";
+import { useConvexAuth } from "@convex-dev/auth/react";
 import { ConvexPasswordAuthForm } from "./convex-password-auth-form";
 import { ForgotPasswordForm } from "./forgot-password-form";
 import { ProTipsCard } from "@/components/pro-tips/pro-tips-card";
@@ -23,6 +24,7 @@ type View = "auth" | "forgot" | "localLock";
 
 export function CleanAuthCard({ initialFlow, redirectTo = "/dashboard" }: CleanAuthCardProps) {
   const router = useRouter();
+  const { isAuthenticated: isCloudAuthenticated } = useConvexAuth();
   const [flow, setFlow] = useState<"signIn" | "signUp">(initialFlow);
   const [view, setView] = useState<View>("auth");
   const [localMode, setLocalMode] = useState<boolean>(() => {
@@ -38,11 +40,20 @@ export function CleanAuthCard({ initialFlow, redirectTo = "/dashboard" }: CleanA
 
   const hasConfiguredLock = typeof window !== "undefined" ? hasLocalPassword() : false;
 
+  // A device vault lock must be unlocked even after a cloud sign-in: RequireAuth
+  // requires BOTH the cloud session and an unlocked local vault, so bouncing a
+  // signed-in user back to the cloud form loops forever. Show the unlock screen
+  // whenever a lock is configured and the user is either in local mode or
+  // already authenticated with their cloud account.
+  const showLocalUnlock = localMode || (hasConfiguredLock && isCloudAuthenticated);
+
   const handleLocalUnlock = async (e: React.FormEvent) => {
     e.preventDefault();
     setLocalError(null);
 
-    setLocalModePreferred(true);
+    // Only an explicit local-mode unlock switches the preference; unlocking a
+    // device lock on top of a cloud session must not flip the user to local mode.
+    if (localMode) setLocalModePreferred(true);
 
     if (hasConfiguredLock) {
       const ok = await unlockLocalVault(masterPassword);
@@ -109,7 +120,7 @@ export function CleanAuthCard({ initialFlow, redirectTo = "/dashboard" }: CleanA
           )}
         </div>
 
-        {localMode ? (
+        {showLocalUnlock ? (
           <div>
             <h1 className="text-2xl font-bold text-white mb-2">
               {hasConfiguredLock
@@ -182,18 +193,20 @@ export function CleanAuthCard({ initialFlow, redirectTo = "/dashboard" }: CleanA
               )}
             </form>
 
-            <div className="mt-6 pt-4 border-t border-white/5 text-center text-sm">
-              <button
-                type="button"
-                onClick={() => {
-                  setLocalModePreferred(false);
-                  setLocalMode(false);
-                }}
-                className="text-white/60 hover:text-amber-400 cursor-pointer"
-              >
-                Switch to Cloud Account Login
-              </button>
-            </div>
+            {!isCloudAuthenticated && (
+              <div className="mt-6 pt-4 border-t border-white/5 text-center text-sm">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setLocalModePreferred(false);
+                    setLocalMode(false);
+                  }}
+                  className="text-white/60 hover:text-amber-400 cursor-pointer"
+                >
+                  Switch to Cloud Account Login
+                </button>
+              </div>
+            )}
           </div>
         ) : (
           <div>
