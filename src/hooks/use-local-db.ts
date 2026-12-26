@@ -319,20 +319,24 @@ export function useNetWorth() {
   }, [freshSnapshot, runMutation]);
 
   const updateAsset = useCallback(async (asset: Asset) => {
-    if (!snapshot) return;
-    const newAssets = snapshot.assets.map(a => a.id === asset.id ? asset : a);
-    const newSnapshot = { ...snapshot, assets: newAssets };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newAssets = base.assets.map(a => a.id === asset.id ? asset : a);
+      const newSnapshot = { ...base, assets: newAssets };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const removeAsset = useCallback(async (id: string) => {
-    if (!snapshot) return;
-    const newAssets = snapshot.assets.filter(a => a.id !== id);
-    const newSnapshot = { ...snapshot, assets: newAssets };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newAssets = base.assets.filter(a => a.id !== id);
+      const newSnapshot = { ...base, assets: newAssets };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const addLiability = useCallback(async (liability: Liability) => {
     await runMutation(async () => {
@@ -345,20 +349,24 @@ export function useNetWorth() {
   }, [freshSnapshot, runMutation]);
 
   const updateLiability = useCallback(async (liability: Liability) => {
-    if (!snapshot) return;
-    const newLiabilities = snapshot.liabilities.map(l => l.id === liability.id ? liability : l);
-    const newSnapshot = { ...snapshot, liabilities: newLiabilities };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newLiabilities = base.liabilities.map(l => l.id === liability.id ? liability : l);
+      const newSnapshot = { ...base, liabilities: newLiabilities };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const removeLiability = useCallback(async (id: string) => {
-    if (!snapshot) return;
-    const newLiabilities = snapshot.liabilities.filter(l => l.id !== id);
-    const newSnapshot = { ...snapshot, liabilities: newLiabilities };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newLiabilities = base.liabilities.filter(l => l.id !== id);
+      const newSnapshot = { ...base, liabilities: newLiabilities };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const totalAssets = snapshot?.assets.reduce((sum, a) => sum + a.value, 0) || 0;
   const totalLiabilities = snapshot?.liabilities.reduce((sum, l) => sum + l.value, 0) || 0;

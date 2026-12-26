@@ -19,7 +19,7 @@ import {
 const PUSH_DEBOUNCE_MS = 800;
 const BOARD_QUEUE_KEY = 'budgetbitch:boardQueue';
 
-export type QueuedPush = { data: Record<string, { value: unknown; updatedAt: number }>; updatedAt: number };
+export type QueuedPush = { data: Record<string, { value: unknown; updatedAt: number }>; updatedAt: number; boardId?: string };
 
 type PushResult = { applied?: boolean; updatedAt?: number } | undefined;
 
@@ -37,6 +37,12 @@ export async function drainBoardQueue(
   const remaining: QueuedPush[] = [];
   const applied: Array<{ item: QueuedPush; updatedAt: number }> = [];
   for (const item of queue) {
+    // Only replay a snapshot to the board it was captured for. Entries from a
+    // previous partner board must never land on a newly linked board.
+    if (item.boardId && item.boardId !== boardId) {
+      remaining.push(item);
+      continue;
+    }
     try {
       const res = await pushBoard(item, boardId);
       if (res?.applied) {
@@ -256,12 +262,12 @@ export function useSharedBoard(): UseSharedBoard {
           }
         } catch {
           const queue = readQueue();
-          queue.push({ data, updatedAt });
+          queue.push({ data, updatedAt, boardId });
           writeQueue(queue);
         }
       } else {
         const queue = readQueue();
-        queue.push({ data, updatedAt });
+        queue.push({ data, updatedAt, boardId });
         writeQueue(queue);
       }
     };
@@ -333,7 +339,7 @@ export function useSharedBoard(): UseSharedBoard {
       }
     } catch {
       const queue = readQueue();
-      queue.push({ data, updatedAt });
+      queue.push({ data, updatedAt, boardId });
       writeQueue(queue);
     }
     await flushQueue();

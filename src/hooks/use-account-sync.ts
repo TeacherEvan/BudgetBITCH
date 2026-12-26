@@ -316,6 +316,11 @@ export function useAccountSync(): UseAccountSync {
         }
         pendingRef.current = false;
         lastAppliedAt.current = 0;
+        // Drop the old board immediately: while resolveActiveBoard awaits IDB,
+        // an edit in the newly active account could otherwise debounce-push
+        // the new account's data to the previous account's boardId.
+        boardIdRef.current = null;
+        setBoardId(null);
         void resolveActiveBoard();
         return;
       }

@@ -404,7 +404,15 @@ export async function flushOfflineQueue() {
           // the queue can't wedge the app in an infinite error loop.
           const fails = ((item as { failCount?: number }).failCount ?? 0) + 1;
           if (item.id !== undefined && fails >= 3) {
-            await db.delete('syncQueue', item.id);
+            // Drop the winner AND the same-day rows it superseded. Leaving the
+            // older siblings behind would replay them on the next online event
+            // and overwrite the cloud snapshot with stale data.
+            const tx = db.transaction('syncQueue', 'readwrite');
+            await tx.store.delete(item.id);
+            for (const id of day.supersededIds) {
+              await tx.store.delete(id);
+            }
+            await tx.done;
             console.warn(`Dropped permanently-failing offline snapshot after ${fails} attempts.`);
           } else if (item.id !== undefined) {
             await db.put('syncQueue', { ...item, failCount: fails });
