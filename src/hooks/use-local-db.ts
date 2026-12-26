@@ -1,7 +1,7 @@
 // hooks/use-local-db.ts
 'use client';
 
-import { useState, useEffect, useCallback } from 'react';
+import { useState, useEffect, useCallback, useRef } from 'react';
 import type { 
   WizardProfile, 
   ExpenseEntry, 
