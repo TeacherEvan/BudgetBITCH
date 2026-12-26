@@ -226,3 +226,7 @@ Replace `parsedAt < cursor` with a keyed cursor `(cursorParsedAt, cursorId)` and
 | `npm run test:convex` | 38 files / 281 tests passed (baseline: 278) |
 | `npm run build` | production build succeeds |
 | `TZ=UTC npx vitest run use-quick-add-state.test.ts` | 12/12 passed (was failing pre-fix) |
+
+### CI Note (post-merge)
+
+The GitHub Actions run for merge commit `15ee0bf` (`51938895070`) did not start: every job failed at queue with *"The job was not started because your account is locked due to a billing issue."* This is a GitHub account billing lock, not a test failure — the same lock explains the `0s startup_failure` scheduled runs. The local gate suite above is the verification of record until Actions billing is restored.
