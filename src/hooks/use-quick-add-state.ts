@@ -464,7 +464,21 @@ export function useQuickAddState(): QuickAddState {
       };
       // Only persist an itemization that reconciles with the reviewed total —
       // a half-parsed item set would misreport per-category spend downstream.
-      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount);
+      // Reconcile against the printed (receipt-currency) total first, then
+      // convert the lines and tax with the same FX factor as the total so a
+      // saved expense never mixes board-currency amount with foreign line items.
+      const fxScale =
+        fx?.convertedAmount != null && roundedAmount > 0
+          ? fx.convertedAmount / roundedAmount
+          : 1;
+      const scaleFx = (n: number) => Math.round(n * fxScale * 100) / 100;
+      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount)?.map(
+        (item) => ({ ...item, amount: scaleFx(item.amount) }),
+      );
+      const savedTax =
+        fxScale !== 1 && scannedTax.trim() !== ''
+          ? String(scaleFx(parseFloat(scannedTax) || 0))
+          : scannedTax;
       
       // FIX: Confirm bot draft FIRST, then add local expense
       // This ensures atomicity: if confirm fails, we don't create a local expense
@@ -489,7 +503,7 @@ export function useQuickAddState(): QuickAddState {
             category: scannedCategory,
             date,
             lineItems: trustedItems,
-            tax: scannedTax,
+            tax: savedTax,
             ...currencyMeta,
           }),
         );
@@ -510,7 +524,7 @@ export function useQuickAddState(): QuickAddState {
             category: scannedCategory,
             date,
             lineItems: trustedItems,
-            tax: scannedTax,
+            tax: savedTax,
             ...currencyMeta,
           }),
         );

@@ -208,4 +208,46 @@ describe('ReceiptVerifySheet component', () => {
     await waitFor(() => expect(onFinish).toHaveBeenCalledTimes(1));
     expect(order).toEqual(['finish']);
   });
+
+  test('does not skip a question when the parent shrinks the questions array after an answer', async () => {
+    const categoryQuestion: Question = {
+      kind: 'entry',
+      field: 'category',
+      prompt: 'Enter category',
+      inputType: 'text',
+    };
+    const onAnswer = vi.fn();
+    const onFinish = vi.fn();
+
+    const { rerender } = render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion, textEntryQuestion, categoryQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }));
+    });
+    // The server regenerates questions after every answer — the answered field
+    // drops out of the array. Re-rendering with the shrunk list must still show
+    // the *next* question, not index past it.
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[textEntryQuestion, categoryQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    await waitFor(() =>
+      expect(screen.getByText('Enter merchant name')).toBeInTheDocument(),
+    );
+    expect(onFinish).not.toHaveBeenCalled();
+  });
 });
