@@ -625,5 +625,9 @@ export const de: LocaleMessages = {
     pasteSmsPlaceholder: "Bankwarnung einfügen z. B. \"Bezahlt $45.50 bei STARBUCKS Karte 1234 am 08.01.2026\"",
     extractBtn: "Extrahieren & Ausfüllen",
     close: "Schließen",
-  }
+  },
+  support: {
+    cta: "Dieses Projekt unterstützen",
+    newTab: "Öffnet in einem neuen Tab",
+  },
 };

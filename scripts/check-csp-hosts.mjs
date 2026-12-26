@@ -119,16 +119,26 @@ const allowedHosts = connectSrcTokens
   .filter(Boolean);
 if (allowedHosts.length === 0) fail('connect-src parsed to zero hosts — check the CSP format');
 
+const scriptAllowedHosts = productionScriptSrc
+  .split(/\s+/)
+  .filter(Boolean)
+  .map(tokenToHost)
+  .filter(Boolean);
+
 /** Exact match, or suffix match against a `*.example.com` wildcard entry. */
-function isAllowed(host) {
+function isAllowedBy(host, hosts) {
   const candidate = host.toLowerCase();
   if (IGNORED_HOSTS.has(candidate) || IGNORED_HOSTS.has(candidate.split(':')[0])) return true;
-  return allowedHosts.some((allowed) => {
+  return hosts.some((allowed) => {
     if (allowed === candidate) return true;
     if (!allowed.startsWith('*.')) return false;
     const suffix = allowed.slice(1); // '*.convex.cloud' -> '.convex.cloud'
     return candidate.endsWith(suffix) && candidate.length > suffix.length;
   });
+}
+
+function isAllowed(host) {
+  return isAllowedBy(host, allowedHosts);
 }
 
 // ---------------------------------------------------------------------------
@@ -157,10 +167,12 @@ function walk(dir, found = []) {
   return found;
 }
 
-// fetch( | new WebSocket( | import( | <xhr-ish>.open(
+// fetch( / fetchImpl( / apiFetch( | new WebSocket( | import( | <xhr-ish>.open(
 const CALL_SITE = new RegExp(
   [
     String.raw`\bfetch\s*\(`,
+    String.raw`\b[A-Za-z_$][\w$]*[fF]etch[\w$]*\s*\(`,
+    String.raw`\bfetch[A-Za-z0-9_$]+\s*\(`,
     String.raw`\bnew\s+WebSocket\s*\(`,
     String.raw`(?<![.\w$])\bimport\s*\(`,
     String.raw`(?:\bXMLHttpRequest\s*\(\s*\)|\b[\w$]*[xX][hH][rR][\w$]*)\s*\.\s*open\s*\(`,
@@ -234,7 +246,47 @@ for (const file of files) {
       const key = `${origin.host}|${relativePath}|${line}`;
       if (seen.has(key)) continue;
       seen.add(key);
-      usages.push({ ...origin, file: relativePath, line });
+      usages.push({ ...origin, file: relativePath, line, kind: 'connect' });
+    }
+  }
+
+  // Dynamic <script src="https://…"> loaded at runtime: must be allowed by
+  // script-src (a nonce alone does not authorise external script hosts).
+  const SCRIPT_SRC_ASSIGN =
+    /\bsrc\s*=\s*(?:([A-Za-z_$][\w$]*)|(['"`])((?:https?):\/\/[^'"`\s]+)\2)/g;
+  for (const match of source.matchAll(SCRIPT_SRC_ASSIGN)) {
+    const url = match[1] ? constants.get(match[1]) : match[3];
+    if (!url) continue;
+    const origin = originOf(url);
+    if (!origin) continue;
+    const line = lineOf(source, match.index);
+    const key = `script|${origin.host}|${relativePath}|${line}`;
+    if (seen.has(key)) continue;
+    seen.add(key);
+    usages.push({ ...origin, file: relativePath, line, kind: 'script' });
+  }
+
+  // Worker asset paths (tesseract langPath/corePath/workerPath) are fetched
+  // from the browser, so external hosts must be in connect-src. Covers both
+  // inline option objects and helpers whose name ends in LangPath.
+  const assetSnippets = [];
+  for (const match of source.matchAll(/\b(?:langPath|corePath|workerPath)\s*:\s*([^,\n}]+)/g)) {
+    assetSnippets.push({ text: match[1], index: match.index });
+  }
+  for (const match of source.matchAll(/function\s+[A-Za-z_$][\w$]*LangPath[^{]*\{([\s\S]*?)\n\}/g)) {
+    assetSnippets.push({ text: match[1], index: match.index });
+  }
+  for (const snippet of assetSnippets) {
+    for (const ident of snippet.text.matchAll(/\b[A-Za-z_$][\w$]*\b/g)) {
+      const url = constants.get(ident[0]);
+      if (!url) continue;
+      const origin = originOf(url);
+      if (!origin) continue;
+      const line = lineOf(source, snippet.index);
+      const key = `asset|${origin.host}|${relativePath}|${line}`;
+      if (seen.has(key)) continue;
+      seen.add(key);
+      usages.push({ ...origin, file: relativePath, line, kind: 'connect' });
     }
   }
 }
@@ -243,15 +295,23 @@ for (const file of files) {
 // 3. Report drift.
 // ---------------------------------------------------------------------------
 
-const violations = usages.filter((usage) => !isAllowed(usage.host));
+const violations = usages.filter((usage) =>
+  usage.kind === 'script'
+    ? !isAllowedBy(usage.host, scriptAllowedHosts)
+    : !isAllowed(usage.host),
+);
 
 if (violations.length > 0) {
   for (const violation of violations) {
-    console.error(`CSP missing host: ${violation.host} used in ${violation.file}:${violation.line}`);
+    const directive = violation.kind === 'script' ? 'script-src' : 'connect-src';
+    console.error(
+      `CSP missing host: ${violation.host} (${directive}) used in ${violation.file}:${violation.line}`,
+    );
   }
   console.error(
-    `${TAG} Fix: add the host to the connect-src directive of the ` +
-      `Content-Security-Policy built in ${proxyPath}, or stop calling it from the browser.`,
+    `${TAG} Fix: add the host to the connect-src (or script-src for runtime-loaded ` +
+      `scripts) directive of the Content-Security-Policy built in ${proxyPath}, ` +
+      `or stop calling it from the browser.`,
   );
   process.exit(1);
 }
@@ -259,5 +319,5 @@ if (violations.length > 0) {
 const distinctHosts = [...new Set(usages.map((usage) => usage.host))].sort();
 console.log(
   `${TAG} OK: ${distinctHosts.length} literal host(s) across ${files.length} source files ` +
-    `are all allowed by connect-src${distinctHosts.length > 0 ? ` (${distinctHosts.join(', ')})` : ''}.`,
+    `are all allowed by connect-src/script-src${distinctHosts.length > 0 ? ` (${distinctHosts.join(', ')})` : ''}.`,
 );

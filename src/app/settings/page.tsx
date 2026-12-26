@@ -1,7 +1,7 @@
 // app/settings/page.tsx
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { useRouter } from 'next/navigation';
 import { useLocale } from 'next-intl';
 import {
@@ -31,6 +31,7 @@ import { AccountSettingsCard } from '@/components/settings/account-settings-card
 import { PreferenceSettingsCard } from '@/components/settings/preference-settings-card';
 import { PartnerSharingCard } from '@/components/settings/partner-sharing-card';
 import { DataBackupCard } from '@/components/settings/data-backup-card';
+import { SupportCard } from '@/components/settings/support-card';
 import { notify } from '@/lib/ui/notice';
 
 import { BugReportModal } from '@/components/bug-report/bug-report-modal';
@@ -61,11 +62,19 @@ export default function SettingsPage() {
   // `window.close()` is a no-op for any tab the script did not open, so the
   // button used to do nothing at all in a normal browser. Only offer it where
   // it can actually work, and tell the user when it cannot.
+  const closeProbeTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (closeProbeTimer.current) clearTimeout(closeProbeTimer.current);
+    },
+    [],
+  );
   const handleCloseApp = () => {
     const before = Date.now();
     window.close();
     // If we are still alive a tick later the platform refused to close us.
-    setTimeout(() => {
+    if (closeProbeTimer.current) clearTimeout(closeProbeTimer.current);
+    closeProbeTimer.current = setTimeout(() => {
       if (Date.now() - before >= 0 && !window.closed) {
         notify('Your browser will not let the app close this window — close the tab manually.', 'info');
       }
@@ -87,7 +96,11 @@ export default function SettingsPage() {
 
   const [lastSync, setLastSync] = useState<string | null>(() => {
     if (typeof window !== 'undefined') {
-      return localStorage.getItem('budgetbitch:lastSync');
+      try {
+        return localStorage.getItem('budgetbitch:lastSync');
+      } catch {
+        return null;
+      }
     }
     return null;
   });
@@ -216,6 +229,9 @@ export default function SettingsPage() {
               </Button>
             </div>
           </section>
+
+          {/* Support link — a single outbound link to the shared donation hub. */}
+          <SupportCard />
 
           {/* Admin Dashboard view (visible to ewieboth@gmail.com) */}
           {isAdmin && (

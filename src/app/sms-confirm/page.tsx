@@ -1,7 +1,7 @@
 // app/sms-confirm/page.tsx
 'use client';
 
-import { Suspense, useCallback, useMemo, useState } from 'react';
+import { Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { useRouter, useSearchParams } from 'next/navigation';
 import { useLocale } from 'next-intl';
 import { useExpenses, useIncomes } from '@/hooks/use-local-db';
@@ -31,6 +31,8 @@ function SmsConfirmInner() {
   const { add: addExpense } = useExpenses();
   const { add: addIncome } = useIncomes();
   const [status, setStatus] = useState<'idle' | 'saving' | 'done'>('idle');
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(() => () => { if (navTimerRef.current) clearTimeout(navTimerRef.current); }, []);
 
   const { candidates } = useMemo(
     () => parseSMS(text, 'share-target'),
@@ -63,7 +65,8 @@ function SmsConfirmInner() {
       }
     }
     setStatus('done');
-    setTimeout(() => router.push('/dashboard'), 900);
+    if (navTimerRef.current) clearTimeout(navTimerRef.current);
+    navTimerRef.current = setTimeout(() => router.push('/dashboard'), 900);
   }, [addExpense, addIncome, router]);
 
   const handleDismiss = useCallback(() => router.push('/dashboard'), [router]);

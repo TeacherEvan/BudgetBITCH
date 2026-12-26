@@ -231,6 +231,26 @@ describe('flushOfflineQueue (no item-skip on partial failure)', () => {
     expect(syncQueueStore).toHaveLength(0);
   });
 
+  it('drops superseded same-day rows with a permanently-failing winner so stale snapshots never replay', async () => {
+    const day = new Date('2026-08-18T09:00:00Z').getTime();
+    syncQueueStore = [
+      { id: 1, data: { totals: { income: 1 } }, timestamp: day - 2000 },
+      { id: 2, data: { totals: { income: 2 } }, timestamp: day - 1000 },
+      { id: 3, data: { totals: { income: 3 } }, timestamp: day, failCount: 2 },
+    ];
+    mockConvex.mutation.mockRejectedValue(new Error('Document too large'));
+
+    await flushOfflineQueue();
+
+    // Winner hit 3 fails -> dropped together with its superseded same-day rows.
+    expect(syncQueueStore).toHaveLength(0);
+
+    mockConvex.mutation.mockClear();
+    mockConvex.mutation.mockResolvedValue({ ok: true });
+    await flushOfflineQueue();
+    expect(mockConvex.mutation).not.toHaveBeenCalled();
+  });
+
   it('keeps the whole tail when auth drops mid-flush', async () => {
     // Distinct calendar days so same-day compaction (SYNC-5) preserves all three
     // before the auth-break aborts the flush.

@@ -12,6 +12,7 @@ import { useInboxPermission } from '@/hooks/use-inbox-permission';
 import { parseSMS, getBestCandidate } from '@/lib/sms-parser';
 import { repeatExpense } from '@/lib/db/stores/expenses-store';
 import { parseManualEntry, findRepeatCandidate } from '@/lib/quick-add/parse-entry';
+import { buildExpenseEntry, buildIncomeEntry, shouldSeedProfileIncome, buildScannedReceiptEntry, buildVerifiedSmsExpense, buildVerifiedSmsIncome } from '@/lib/quick-add/payload';
 import { preprocessReceiptImage } from '@/lib/receipt/image-preprocessor';
 import { playSuccessChime } from '@/lib/audio/sound-fx';
 import { mapCategory, reconcileLineItems } from '@/lib/receipt/map-category';
@@ -463,7 +464,21 @@ export function useQuickAddState(): QuickAddState {
       };
       // Only persist an itemization that reconciles with the reviewed total —
       // a half-parsed item set would misreport per-category spend downstream.
-      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount);
+      // Reconcile against the printed (receipt-currency) total first, then
+      // convert the lines and tax with the same FX factor as the total so a
+      // saved expense never mixes board-currency amount with foreign line items.
+      const fxScale =
+        fx?.convertedAmount != null && roundedAmount > 0
+          ? fx.convertedAmount / roundedAmount
+          : 1;
+      const scaleFx = (n: number) => Math.round(n * fxScale * 100) / 100;
+      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount)?.map(
+        (item) => ({ ...item, amount: scaleFx(item.amount) }),
+      );
+      const savedTax =
+        fxScale !== 1 && scannedTax.trim() !== ''
+          ? String(scaleFx(parseFloat(scannedTax) || 0))
+          : scannedTax;
       
       // FIX: Confirm bot draft FIRST, then add local expense
       // This ensures atomicity: if confirm fails, we don't create a local expense
@@ -481,17 +496,17 @@ export function useQuickAddState(): QuickAddState {
           },
         });
         // Only add local expense AFTER successful confirm
-        await addExpense({
-          amount: savedAmount,
-          merchant: scannedMerchant.trim() || 'Photo Receipt',
-          category: scannedCategory,
-          date,
-          source: 'receipt',
-          note: 'Scanned receipt photo',
-          lineItems: trustedItems,
-          tax: scannedTax ? parseFloat(scannedTax) || undefined : undefined,
-          ...currencyMeta,
-        });
+        await addExpense(
+          buildScannedReceiptEntry({
+            amount: savedAmount,
+            merchant: scannedMerchant,
+            category: scannedCategory,
+            date,
+            lineItems: trustedItems,
+            tax: savedTax,
+            ...currencyMeta,
+          }),
+        );
         setBotDraftId(null);
       } else {
         // Session / app-camera scan path: confirm first, then local add
@@ -502,17 +517,17 @@ export function useQuickAddState(): QuickAddState {
           skipLocalAdd: true,
           ...(serverDraftId ? { draftId: serverDraftId } : {}),
         });
-        await addExpense({
-          amount: savedAmount,
-          merchant: scannedMerchant.trim() || 'Photo Receipt',
-          category: scannedCategory,
-          date,
-          source: 'receipt',
-          note: 'Scanned receipt photo',
-          lineItems: trustedItems,
-          tax: scannedTax ? parseFloat(scannedTax) || undefined : undefined,
-          ...currencyMeta,
-        });
+        await addExpense(
+          buildScannedReceiptEntry({
+            amount: savedAmount,
+            merchant: scannedMerchant,
+            category: scannedCategory,
+            date,
+            lineItems: trustedItems,
+            tax: savedTax,
+            ...currencyMeta,
+          }),
+        );
         setServerDraftId(null);
       }
       
@@ -636,32 +651,31 @@ export function useQuickAddState(): QuickAddState {
       setLoading(true);
       if (isExpense) {
         // Record Expense
-        await addExpense({
-          amount: amountVal,
-          merchant: noteVal || 'Quick Expense',
-          category: detectedCategory,
-          date: toISODate(new Date()),
-          source: entrySource,
-          note: noteVal || undefined,
-          lineItems: entrySource === 'receipt' ? scannedLineItems : undefined,
-        });
+        await addExpense(
+          buildExpenseEntry({
+            amount: amountVal,
+            note: noteVal,
+            category: detectedCategory,
+            source: entrySource,
+            lineItems: scannedLineItems,
+          }),
+        );
         setToast({ show: true, message: t('successAdded'), type: 'success' });
         haptic.trigger('success');
         playSuccessChime();
       } else {
         // Record Income Log
-        await addIncome({
-          amount: amountVal,
-          source: noteVal || 'Quick Income',
-          category: incomeCategory,
-          frequency: 'one_time',
-          date: toISODate(new Date()),
-          note: noteVal || undefined,
-          entrySource: entrySource === 'import' ? 'import' : 'manual',
-        });
+        await addIncome(
+          buildIncomeEntry({
+            amount: amountVal,
+            note: noteVal,
+            category: incomeCategory,
+            source: entrySource === 'import' ? 'import' : 'manual',
+          }),
+        );
 
         // Seed profile baseline monthly income only if currently unset/0 (prevents cumulative drift on one-time bonuses)
-        if (profile && (!profile.answers?.income || profile.answers.income === 0)) {
+        if (shouldSeedProfileIncome(profile)) {
           await saveProfile({
             ...profile,
             answers: {
@@ -999,25 +1013,10 @@ export function useQuickAddState(): QuickAddState {
     try {
       setLoading(true);
       if (type === 'expense') {
-        await addExpense({
-          amount,
-          merchant,
-          category,
-          date,
-          source: 'import',
-          note: 'Inbox SMS/Email',
-        });
+        await addExpense(buildVerifiedSmsExpense({ amount, merchant, category, date }));
         setToast({ show: true, message: `📱 Verified & Saved: ${amount} @ ${merchant}`, type: 'success' });
       } else {
-        await addIncome({
-          amount,
-          source: merchant,
-          category: incomeCategory,
-          frequency: 'one_time',
-          date,
-          note: 'Inbox SMS/Email',
-          entrySource: 'import',
-        });
+        await addIncome(buildVerifiedSmsIncome({ amount, merchant, category, date }, incomeCategory));
         setToast({
           show: true,
           message: `📱 Verified & Saved Income: ${amount} @ ${merchant}`,

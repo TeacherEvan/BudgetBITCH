@@ -70,4 +70,24 @@ describe('useNetWorth — first add on a fresh install', () => {
     expect(saved!.liabilities).toHaveLength(1);
     expect(saved!.assets.map((a) => a.name).sort()).toEqual(['Car', 'Cash']);
   });
+
+  it('serializes an edit with a concurrent addition so neither update is lost', async () => {
+    const { result } = renderHook(() => useNetWorth());
+    await waitFor(() => expect(result.current.loading).toBe(false));
+
+    await act(async () => {
+      await result.current.addAsset({ id: '', name: 'Car', value: 5000, type: 'vehicle' });
+    });
+    const car = (await getLatestNetWorthSnapshot())!.assets[0];
+
+    await act(async () => {
+      const edit = result.current.updateAsset({ ...car, value: 5500 });
+      const add = result.current.addAsset({ id: '', name: 'Cash', value: 1000, type: 'cash' });
+      await Promise.all([edit, add]);
+    });
+
+    const saved = await getLatestNetWorthSnapshot();
+    expect(saved!.assets.map((a) => a.name).sort()).toEqual(['Car', 'Cash']);
+    expect(saved!.assets.find((a) => a.id === car.id)!.value).toBe(5500);
+  });
 });

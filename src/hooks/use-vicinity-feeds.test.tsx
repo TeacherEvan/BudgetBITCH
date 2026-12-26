@@ -94,6 +94,56 @@ describe('useVicinityFeeds', () => {
     expect(result.current.items[0].title).toBe('Cached News');
   });
 
+  it('ignores a pending fetch response after unmount', async () => {
+    mockLocation = { lat: 13.7563, lon: 100.5018 };
+    mockCountry = 'TH';
+
+    let resolveJson!: (value: unknown) => void;
+    const jsonPromise = new Promise((resolve) => {
+      resolveJson = resolve;
+    });
+    (fetch as Mock).mockResolvedValueOnce({
+      ok: true,
+      json: () => jsonPromise,
+    });
+
+    const { unmount } = renderHook(() => useVicinityFeeds('en'));
+    unmount();
+
+    await act(async () => {
+      resolveJson({
+        items: [
+          { title: 'Late News', link: 'https://late.com', pubDate: new Date().toISOString(), source: 'Test', category: 'finance', locale: 'en' },
+        ],
+      });
+      await jsonPromise;
+    });
+
+    expect(localStorage.getItem('bb:vicinityNewsCache')).toBeNull();
+  });
+
+  it('survives localStorage throwing on read and write', async () => {
+    mockLocation = { lat: 13.7563, lon: 100.5018 };
+    mockCountry = 'TH';
+
+    const setSpy = vi.spyOn(Storage.prototype, 'setItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    const getSpy = vi.spyOn(Storage.prototype, 'getItem').mockImplementation(() => {
+      throw new Error('storage blocked');
+    });
+    (fetch as Mock).mockRejectedValueOnce(new Error('Network error'));
+
+    try {
+      const { result } = renderHook(() => useVicinityFeeds('en'));
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      expect(result.current.error).toBe('Failed to load news');
+    } finally {
+      setSpy.mockRestore();
+      getSpy.mockRestore();
+    }
+  });
+
   it('handles no location gracefully', async () => {
     mockLocation = null;
     mockCountry = null;

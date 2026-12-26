@@ -1,6 +1,6 @@
 'use client';
 
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { NOTICE_EVENT, type NoticeDetail } from '@/lib/ui/notice';
 
 const AUTO_DISMISS_MS = 4000;
@@ -18,18 +18,25 @@ const LEVEL_STYLES: Record<NoticeDetail['level'], string> = {
  */
 export function NoticeHost() {
   const [notices, setNotices] = useState<NoticeDetail[]>([]);
+  const dismissTimers = useRef<Set<ReturnType<typeof setTimeout>>>(new Set());
 
   useEffect(() => {
     const onNotice = (e: Event) => {
       const detail = (e as CustomEvent<NoticeDetail>).detail;
       if (!detail?.message) return;
       setNotices((prev) => [...prev, detail].slice(-4));
-      setTimeout(() => {
+      const timer = setTimeout(() => {
+        dismissTimers.current.delete(timer);
         setNotices((prev) => prev.filter((n) => n.id !== detail.id));
       }, AUTO_DISMISS_MS);
+      dismissTimers.current.add(timer);
     };
     window.addEventListener(NOTICE_EVENT, onNotice);
-    return () => window.removeEventListener(NOTICE_EVENT, onNotice);
+    return () => {
+      window.removeEventListener(NOTICE_EVENT, onNotice);
+      for (const timer of dismissTimers.current) clearTimeout(timer);
+      dismissTimers.current.clear();
+    };
   }, []);
 
   if (notices.length === 0) return null;

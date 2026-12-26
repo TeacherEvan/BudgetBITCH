@@ -502,4 +502,125 @@ describe("W3 invite lifecycle hardening", () => {
       }),
     ).rejects.toThrow(/Invalid user id/);
   });
+
+  test("acceptInvite twice for the same board keeps one boardMembers row and removal revokes access", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    // Legacy second pending invite to the same user/board (written before
+    // inviteByCode deduped, or by a race between two invite calls).
+    await t.run(async (ctx: any) => {
+      await ctx.db.insert("invites", {
+        boardId,
+        fromUserId: aliceId,
+        toUserId: bobId,
+        status: "pending",
+        createdAt: Date.now(),
+        accountId,
+      });
+    });
+    const invites = await asUser(bobId).query(api.accounts.listInvites, {});
+    expect(invites.length).toBeGreaterThanOrEqual(2);
+
+    await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: invites[0].inviteId,
+    });
+    const second = await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: invites[1].inviteId,
+    });
+    expect((second as any).alreadyMember).toBe(true);
+
+    const rows = await t.run(async (ctx: any) =>
+      ctx.db
+        .query("boardMembers")
+        .withIndex("by_user_and_board", (q: any) =>
+          q.eq("userId", bobId).eq("boardId", boardId),
+        )
+        .collect(),
+    );
+    expect(rows).toHaveLength(1);
+
+    await asUser(aliceId).mutation(api.accounts.removeMember, {
+      accountId,
+      userId: bobId,
+    });
+    const afterRemoval = await t.run(async (ctx: any) =>
+      ctx.db
+        .query("boardMembers")
+        .withIndex("by_user_and_board", (q: any) =>
+          q.eq("userId", bobId).eq("boardId", boardId),
+        )
+        .collect(),
+    );
+    expect(afterRemoval).toHaveLength(0);
+  });
+
+  test("acceptInvite rejects a targeted invite older than 7 days", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const { accountId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    const invites = await asUser(bobId).query(api.accounts.listInvites, {});
+
+    await t.run(async (ctx: any) => {
+      await ctx.db.patch(invites[0].inviteId, {
+        createdAt: Date.now() - EIGHT_DAYS_MS,
+      });
+    });
+
+    await expect(
+      asUser(bobId).mutation(api.accounts.acceptInvite, {
+        inviteId: invites[0].inviteId,
+      }),
+    ).rejects.toThrow(/expired/);
+  });
+
+  test("removeMember deletes duplicate membership rows from legacy data", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    const invites = await asUser(bobId).query(api.accounts.listInvites, {});
+    await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: invites[0].inviteId,
+    });
+    // Legacy duplicate row written before acceptInvite deduped memberships.
+    await t.run(async (ctx: any) => {
+      await ctx.db.insert("boardMembers", {
+        boardId,
+        userId: bobId,
+        role: "member",
+        joinedAt: Date.now(),
+      });
+    });
+
+    await asUser(aliceId).mutation(api.accounts.removeMember, {
+      accountId,
+      userId: bobId,
+    });
+
+    const afterRemoval = await t.run(async (ctx: any) =>
+      ctx.db
+        .query("boardMembers")
+        .withIndex("by_user_and_board", (q: any) =>
+          q.eq("userId", bobId).eq("boardId", boardId),
+        )
+        .collect(),
+    );
+    expect(afterRemoval).toHaveLength(0);
+  });
 });

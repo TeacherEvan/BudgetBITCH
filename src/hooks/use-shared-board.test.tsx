@@ -37,7 +37,7 @@ vi.mock('convex/react', () => ({
   },
 }));
 
-import { useSharedBoard, drainBoardQueue } from './use-shared-board';
+import { useSharedBoard, drainBoardQueue, type QueuedPush } from './use-shared-board';
 
 function HookProbe() {
   useSharedBoard();
@@ -206,6 +206,19 @@ describe('useSharedBoard', () => {
     expect(result.remaining).toEqual(queue);
     expect(result.applied).toEqual([]);
     expect(push).not.toHaveBeenCalled();
+  });
+
+  it('drainBoardQueue never replays an old board snapshot onto a different board', async () => {
+    const queue: QueuedPush[] = [
+      { data: { 'expenses:x': { value: 1, updatedAt: 1 } }, updatedAt: 1, boardId: 'board_old' },
+      { data: { 'expenses:y': { value: 2, updatedAt: 2 } }, updatedAt: 2, boardId: 'board_new' },
+    ];
+    const push = vi.fn(async () => ({ applied: true }));
+    const result = await drainBoardQueue(queue, 'board_new', push);
+
+    expect(push).toHaveBeenCalledTimes(1);
+    expect(push).toHaveBeenCalledWith(queue[1], 'board_new');
+    expect(result.remaining).toEqual([queue[0]]);
   });
 
   it('keeps queued pushes across an unlink/reload and flushes when the board is relinked', async () => {

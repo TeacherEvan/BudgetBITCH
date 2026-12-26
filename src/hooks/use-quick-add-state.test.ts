@@ -202,6 +202,34 @@ describe('useQuickAddState', () => {
     });
   });
 
+  it('converts line items and tax with the receipt total when saving a foreign-currency scan', async () => {
+    const { result } = renderHook(() => useQuickAddState());
+    act(() => {
+      result.current.setScannedAmount('100');
+      result.current.setScannedMerchant('Shop');
+      result.current.setScannedCategory('food');
+      result.current.setScannedDate('2026-11-24');
+      result.current.setScannedCurrency('EUR');
+      result.current.setScannedTax('10');
+      result.current.setScannedLineItems([
+        { description: 'A', amount: 60, category: 'food' },
+        { description: 'B', amount: 40, category: 'food' },
+      ]);
+    });
+    await act(async () => {
+      await result.current.handleSaveScannedReceipt();
+    });
+    await waitFor(() => expect(mockAddExpense).toHaveBeenCalledTimes(1));
+    const saved = mockAddExpense.mock.calls[0][0];
+    // EUR → USD fallback rate (1.085): total, lines and tax all converted.
+    expect(saved.amount).toBe(108.5);
+    expect(saved.currency).toBe('USD');
+    expect(saved.originalAmount).toBe(100);
+    expect(saved.originalCurrency).toBe('EUR');
+    expect(saved.lineItems.map((item: { amount: number }) => item.amount)).toEqual([65.1, 43.4]);
+    expect(saved.tax).toBe(10.85);
+  });
+
   it('scrapes SMS text and surfaces verified data, then confirms an import expense', async () => {
     // The AI parse path is mocked offline (navigator.onLine guard); exercise the
     // parseSMS fallback by re-mocking the candidate before the call.
@@ -236,10 +264,12 @@ describe('useQuickAddState', () => {
   });
 
   it('uses the local calendar date, not the UTC ISO slice, when saving (UTC off-by-one guard)', async () => {
-    // 20:00 UTC on 2026-11-23 is already 2026-11-24 in UTC+7 (Bangkok).
-    // The old `new Date().toISOString().split('T')[0]` saved the previous day.
+    // Local 00:30 on 2026-11-24. In any timezone east of UTC the UTC slice is
+    // still 2026-11-23, so the old `toISOString().split('T')[0]` saved the
+    // previous day. Constructing the instant in local time keeps this test
+    // independent of the machine/CI timezone.
     vi.useFakeTimers({ toFake: ['Date'] });
-    vi.setSystemTime(new Date('2026-11-23T20:00:00Z'));
+    vi.setSystemTime(new Date(2026, 10, 24, 0, 30, 0));
     try {
       const { result } = renderHook(() => useQuickAddState());
       act(() => result.current.setInputText('120 lunch'));

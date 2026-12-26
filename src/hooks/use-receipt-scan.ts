@@ -102,8 +102,13 @@ export function useReceiptScan() {
     };
   }, []);
 
+  const scanSeqRef = useRef(0);
+  useEffect(() => () => { scanSeqRef.current += 1; }, []);
+
   const scanImage = useCallback(
     async (source: HTMLCanvasElement | HTMLImageElement, countryHint?: string) => {
+      const seq = ++scanSeqRef.current;
+      const stale = () => scanSeqRef.current !== seq;
       setIsScanning(true);
       setProgress(0.1);
       setError(null);
@@ -111,6 +116,7 @@ export function useReceiptScan() {
       try {
         // 1. Preprocess
         const { canvas } = await preprocessImage(source);
+        if (stale()) return;
         setProgress(0.3);
 
         // 2. OCR Worker
@@ -118,11 +124,13 @@ export function useReceiptScan() {
           countryHint,
           onProgress: (p) => setProgress(0.3 + p * 0.4),
         });
+        if (stale()) return;
         setProgress(0.8);
 
         // 3. Online or Offline execution
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           const res = await scrapeMutation({ payload });
+          if (stale()) return;
           setDraftSync(res as unknown as ScrapeResult);
         } else {
           const offlineRes = scrapeOffline(payload);

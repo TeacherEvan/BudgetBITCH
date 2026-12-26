@@ -1,6 +1,6 @@
 'use client';
 
-import React, { useState } from 'react';
+import React, { useEffect, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useHaptic } from '@/hooks/use-haptic';
 import type { Question } from '../../../convex/lib/receipt/types';
@@ -23,24 +23,55 @@ export function ReceiptVerifySheet({
   onFinish,
   onCancel,
 }: ReceiptVerifySheetProps) {
-  const [currentIndex, setCurrentIndex] = useState(0);
   const [inputValue, setInputValue] = useState('');
+  // Track answers raised in this sheet session. The server regenerates the
+  // questions array after every answer (answered fields drop out), so an
+  // index into the prop would point at a different/shorter list and skip the
+  // next question. Filtering by answered field keeps the flow stable whether
+  // the parent shrinks the array, keeps it, or replaces it.
+  const [answeredFields, setAnsweredFields] = useState<Set<string>>(() => new Set());
+  const answeredRef = useRef<Set<string>>(answeredFields);
+  const questionsRef = useRef<Question[]>(questions);
+  questionsRef.current = questions;
+  const [submitting, setSubmitting] = useState(false);
   const haptic = useHaptic();
 
-  const showSheet = isOpen && questions.length > 0;
-  const currentQ = showSheet ? questions[currentIndex] : undefined;
+  useEffect(() => {
+    if (!isOpen) {
+      const reset = new Set<string>();
+      answeredRef.current = reset;
+      setAnsweredFields(reset);
+      setInputValue('');
+      setSubmitting(false);
+    }
+  }, [isOpen]);
+
+  const visibleQuestions = questions.filter((q) => !answeredFields.has(q.field));
+  const showSheet = isOpen && visibleQuestions.length > 0;
+  const currentQ = showSheet ? visibleQuestions[0] : undefined;
 
   const handleSubmit = async (val: string) => {
-    if (!currentQ) return;
+    if (!currentQ || submitting) return;
+    const field = currentQ.field;
+    setSubmitting(true);
     haptic.trigger('selection');
-    // Await the answer before advancing or finishing. Otherwise the last
-    // correction can be shadowed by the stale draft captured by onFinish.
-    await onAnswer({ [currentQ.field]: val });
-    if (currentIndex + 1 < questions.length) {
-      setCurrentIndex((prev) => prev + 1);
+    try {
+      // Await the answer before advancing or finishing. Otherwise the last
+      // correction can be shadowed by the stale draft captured by onFinish.
+      await onAnswer({ [field]: val });
+      const nextAnswered = new Set(answeredRef.current);
+      nextAnswered.add(field);
+      answeredRef.current = nextAnswered;
+      setAnsweredFields(nextAnswered);
       setInputValue('');
-    } else {
-      onFinish();
+      // Compute remaining from the freshest prop (post-answer server list if it
+      // already re-rendered, otherwise the in-flight one minus this answer).
+      const remaining = questionsRef.current.filter((q) => !nextAnswered.has(q.field));
+      if (remaining.length === 0) {
+        onFinish();
+      }
+    } finally {
+      setSubmitting(false);
     }
   };
 
@@ -70,18 +101,18 @@ export function ReceiptVerifySheet({
           <div className="mx-auto mb-4 h-1.5 w-12 rounded-full bg-white/20" />
 
           {/* Step Indicator Progression Dots */}
-          {questions.length > 1 && (
+          {visibleQuestions.length + answeredFields.size > 1 && (
             <div
               className="mb-4 flex items-center justify-center gap-1.5"
-              aria-label={`Step ${currentIndex + 1} of ${questions.length}`}
+              aria-label={`Step ${answeredFields.size + 1} of ${visibleQuestions.length + answeredFields.size}`}
             >
-              {questions.map((_, idx) => (
+              {Array.from({ length: visibleQuestions.length + answeredFields.size }, (_, idx) => (
                 <div
                   key={idx}
                   className={`h-1.5 rounded-full transition-all duration-300 ${
-                    idx === currentIndex
+                    idx === answeredFields.size
                       ? 'w-6 bg-[var(--accent)] shadow-[0_0_8px_var(--accent)]'
-                      : idx < currentIndex
+                      : idx < answeredFields.size
                         ? 'w-2 bg-[var(--accent)]/50'
                         : 'w-2 bg-white/20'
                   }`}

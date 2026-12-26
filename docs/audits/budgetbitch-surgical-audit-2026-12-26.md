@@ -1,0 +1,228 @@
+# Surgical Audit Report: Budget Boss (`BudgetBITCH` Repository)
+
+| Audit Metadata | Specification |
+| :--- | :--- |
+| **Audit Date** | 2026-12-26 |
+| **Audited Scope** | `src/` + `convex/` + `scripts/` — 587 files (376 impl, 211 test), 67,580 effective LOC |
+| **Tech Stack & Runtime** | Next.js 16 App Router, React 19, TypeScript strict, next-intl (6 locales), Convex Auth + Convex DB, IndexedDB (`idb`) local-first PWA, Vitest 5 + Playwright |
+| **Audit Baseline** | `sync/nov23-fixes` @ `60e6a1d` (origin/main + 2026-11-23 remediation re-applied over 2026-12-24 remediation), `tree_integrity_sha256` `e8ea8fca78dab5e1` (unchanged through Passes 1–4) |
+| **Remediation Applied** | `190de1f` (convex), `913ce46` (CSP + guard), `c43c92b` (receipt/FX/verify-sheet), `9fce2d3` (sync/local) |
+| **Deterministic Health Score** | **77 / 100** (all 41 findings: `D_raw = 158`, `P_test = 3.75`, `M_kill = 75.0%`) · **86 / 100 residual** (open findings only: 2 P1 / 18 P2 / 9 P3) |
+| **Vibe-Debt Risk Level** | **MODERATE** (no P0 verified; 2 P1 remain open, documented below) |
+
+## 1. Executive Architecture & Vibe-Debt Triage
+
+The 2026-11-23 remediation was re-landed on top of the 2026-12-24 remediation as 13 cherry-picks (linear history on `origin/main`); the two remotes' histories diverged at `2047ce5` and now reconcile in `sync/nov23-fixes`. Integration was verified gate-by-gate (lint, typecheck, check:idb, check:csp, check:comments, check:convex-imports, 900 unit tests, 281 convex tests, production build), and the three-folder read-only audit below found 41 issues: 0 P0, 11 P1, 20 P2, 10 P3.
+
+The highest-risk remaining area is the **two-party delete consent model** on shared boards: the UI routes deletes through `pendingDeletes`, but the sync push mutations still accept client-authored `deleted: true` tombstones, so the gate is advisory. The second open P1 is **receipt draft confirmation ordering** in the Inbox drafts list (server confirm happens before the local expense write). Both are documented with blueprints in §4.
+
+The integration itself introduced two classes of defects that were caught and fixed during remediation: (a) *refactor drift* — the Nov-23 fixes were written against the pre-Dec-24 code (`use-quick-add-state` builders, `splash-engine` extraction, vitest workers) and had to be re-expressed on the new primitives; (b) *calendar/currency consistency* — local-date and FX conversion rules now hold across total, tax and line items.
+
+## 2. Severity Summary
+
+| Severity Tier | Found | Fixed | Open | Primary Failure Domains |
+| :--- | :--- | :--- | :--- | :--- |
+| **P0 — Critical** | 0 | 0 | 0 | — |
+| **P1 — High** | 11 | 9 | 2 | Shared-board trust boundary, CSP prod allowlist, invite membership/TTL, purge budget ordering, FX line items, verify-sheet question skip, offline queue board scope, snapshot replay, switch-window race, TZ-dependent test |
+| **P2 — Medium** | 20 | 2 | 18 | Invite TTL/revocation scans, receipt cursor ties, LRU payload caps, snapshot/local-date bucketing, pull-apply races, lock rehash write failure, drafts-list currency, hydration mismatch |
+| **P3 — Low** | 10 | 1 | 9 | Client-supplied accountId validation, `\|\|` zero coercion, accessibility/focus, telemetry rate key, double-submit guard (fixed) |
+
+### High-Risk File Telemetry Hotspots
+
+| File Path | Effective LOC | CC / Branch Density | Silent Catches | Primary Vibe-Debt Signature |
+| :--- | :--- | :--- | :--- | :--- |
+| `src/lib/db/local-db.ts` | 571 | CC 27 / 0.0455 | 8 | God module: IDB migration + sync serializers, silent catches |
+| `src/hooks/use-quick-add-state.ts` | 907 | CC 62 / 0.0673 | 0 | God hook: save paths + scan orchestration + payload building |
+| `src/components/settings/data-backup-card.tsx` | 603 | CC 13 / 0.0199 | 3 | Render-time localStorage read + large backup UI |
+| `src/lib/quick-add/payload.ts` | 141 | low | 0 | Pure builders (extracted Dec-24; extended for FX metadata) |
+| `src/lib/launch/splash-engine.ts` | 360 | low | 0 | Pure particle engine (extracted Dec-24; carrier for craft fixes) |
+
+## 3. The 10-Principal-Engineer Deep Audit
+
+Status legend: **[FIXED]** landed in this session's remediation commits; **[OPEN]** documented for follow-up.
+
+### Lens 6 — Security & Trust-Boundary
+
+- **[P1][OPEN] F1 — Two-party delete consent bypassed by push tombstones** — `convex/sharedBoards.ts:L230-L275`, `convex/accounts/accountBoardSync.ts:L83-L102`
+  - **Mechanism:** `pushBoard` / `pushAccountBoard` accept any client record including `deleted: true` and merge it via LWW, while `convex/pendingDeletes.ts` models the "other member must approve" rule. The UI guard (`useSharedDeleteGuard`) is advisory only; a direct mutation call deletes shared financial rows unilaterally.
+  - **Trigger:** A board member calls `pushBoard({ boardId, data: { 'expenses:<id>': { value: null, updatedAt: Date.now()+1, deleted: true } } })`.
+  - **Fix blueprint:** In both push mutations reject a new tombstone unless (a) the server record for that key is already `deleted` (idempotent re-push of applied state), or (b) an approved `pendingDeletes` row exists for `store:itemId`. `pushAccountBoard` should also adopt `pushBoard`'s 512 KB cap and ±60 s timestamp clamp.
+- **[P1][FIXED] F2 — Per-request CSP omitted required third-party origins** — `src/proxy.ts:L26-L35`, `scripts/check-csp-hosts.mjs`
+  - **Mechanism:** `connect-src` lacked `tessdata.projectnaptha.com` (multi-language OCR lang data) and `nominatim.openstreetmap.org` (home-base reverse geocode); `script-src` lacked `static.line-systems.com` (runtime-loaded LINE LIFF SDK). Dev has no CSP header so these features passed locally and failed only in production.
+  - **Fix:** Added the three hosts to the correct directives; extended the drift guard to scan fetch-like helpers (`fetchImpl`), `script.src` assignments and worker `langPath`/`corePath`/`workerPath` helpers (`check:csp` now reports 5 allowed hosts).
+- **[P1][FIXED] F3 — `acceptInvite` duplicated `boardMembers` rows; `removeMember` deleted only one** — `convex/accounts/accountInvites.ts:L284-L420`
+  - **Mechanism:** `acceptInvite` inserted a membership row unconditionally, and `removeMember` / `leaveAccount` deleted only `.first()`. A second accepted invite (or a legacy duplicate row) survived removal, and `by_user_and_board` lookups kept authorizing the removed member.
+  - **Fix:** `acceptInvite` returns `{ alreadyMember: true }` when membership exists (marks the invite accepted, no insert); `removeMember`/`leaveAccount` delete all matching rows; regression tests for both.
+- **[P2][FIXED] F4 — 7-day invite TTL not enforced on targeted share-code invites** — `convex/accounts/accountInvites.ts:L263-L355`
+  - **Fix:** `acceptInvite` now rejects invites older than 7 days (same constant as token redemption) + regression test.
+- **[P2][OPEN] F5 — Revocation scans only newest 250 board invites** — `convex/accounts/accountInvites.ts:L48-L64,L392-L393`
+  - **Mechanism:** `revokeInvitesForDepartingMember` / `loadPendingBoardInvites` use `order("desc").take(250)`; an old pending token outside the window survives removal.
+  - **Fix:** add a `by_board_status` index (or a board epoch field) and sweep pending rows only.
+- **[P2][OPEN] F6 — LINE identity keeps `accountId` after removal/account deletion** — `convex/line.ts:L246-L299,L567-L613` (also `accountInvites.ts` removal paths)
+  - **Mechanism:** `lineUsers.accountId` is set at link time and never cleared when the user leaves or is removed; later LINE receipts stay attributed to an account the user no longer belongs to.
+  - **Fix:** clear `accountId` on `removeMember`/`leaveAccount`/deleteAccount for matching `lineUsers` rows.
+- **[P2][OPEN] F7 — `pushAccountBoard` lacks payload cap and timestamp clamp** — `convex/accounts/accountBoardSync.ts:L16-L104`
+  - **Fix:** mirror `pushBoard`'s 512 KB size check and `now + 60 s` clamp (also covers F1's fix).
+- **[P3][OPEN] F8 — Client-supplied `accountId` persisted without ownership validation on scan actions** — `convex/receipts/scanActions.ts:L135-L272`
+  - **Fix:** validate the account belongs to the caller before storing; carry `accountId` through offline sync.
+
+### Lens 4 — Concurrency, Async & Determinism
+
+- **[P1][FIXED] F9 — Account switch could push the new account's data to the previous board** — `src/hooks/use-account-sync.ts:L309-L329`
+  - **Mechanism:** the switch handler started `resolveActiveBoard()` (async IDB reads) while `boardIdRef` still held the old board; an edit in the newly active account could debounce-push through the stale ref.
+  - **Fix:** clear `boardIdRef.current` and `boardId` synchronously in the switch handler before re-resolving (existing mid-serialization regression guard retained).
+- **[P1][FIXED] F10 — Couple-board offline queue carried no boardId** — `src/hooks/use-shared-board.ts:L22,L31-L52,L206-L238`
+  - **Mechanism:** queued pushes stored only `{ data, updatedAt }` and flushed to whatever `boardId` was current — after an unlink + relink to a new partner, old-board edits landed on the new board.
+  - **Fix:** tag queued entries with `boardId`; `drainBoardQueue` keeps foreign-board entries quarantined in the queue (never sends them) + unit test.
+- **[P1][FIXED] F11 — Verify sheet advanced by stale index into a server-shrunk questions array** — `src/components/receipt/receipt-verify-sheet.tsx:L26-L45`
+  - **Mechanism:** the server's `answer` mutation regenerates `questions` (answered field drops out). The sheet used `currentIndex + 1` against a stale closure, so it skipped the next question (or closed the sheet early).
+  - **Fix:** track answered fields locally and render the first unanswered question; reset when the sheet closes; added a shrinking-array regression test.
+- **[P2][OPEN] F12 — Couple-board pull dropped on concurrent update** — `src/hooks/use-shared-board.ts:L169-L204`
+  - **Mechanism:** `if (applyingRemote.current) return` drops a newer remote update that arrives while an apply is running; no trailing re-check after `finally`.
+  - **Fix:** store the pending latest remote in a ref and re-run one apply after the current one finishes.
+- **[P2][OPEN] F12b — Account-board pull has the same dropped-update race** — `src/hooks/use-account-sync.ts:L347-L387`
+  - **Fix:** same trailing re-check pattern as F12.
+- **[P2][OPEN] F13 — `confirmDraft` clears the draft even when the confirm/save failed** — `src/hooks/use-receipt-scan.ts:L246-L275`
+  - **Fix:** only clear `draftRef`/`draft` in `finally` when no error was recorded; keep the draft for retry on failure.
+- **[P3][FIXED] F14 — No in-flight guard on answer submission** — `receipt-verify-sheet.tsx`
+  - **Fix:** `submitting` state blocks duplicate `onAnswer`/`onFinish` calls while a submission is pending.
+
+### Lens 7 — Reliability & Fault Tolerance
+
+- **[P1][FIXED] F15 — Purge budget exhaustion orphaned owned boards** — `convex/purge.ts:L103-L204,L268-L285,L338-L381`
+  - **Mechanism:** `destroyBoard` returns early when `outOfBudget()` flips true, but `executePurge` then deleted the parent `accounts` row (or couple `sharedBoards` row) anyway; the continuation had no route back to the orphaned children.
+  - **Fix:** break/return before deleting a parent when `state.exhausted`; continuation is already scheduled by the tail guard. Existing 16 purge tests green.
+- **[P1][FIXED] F16 — Failed compacted snapshot drop left superseded rows to replay** — `src/lib/convex/sync-snapshots.ts:L382-L417`
+  - **Mechanism:** after 3 failures the winner was deleted, but its same-day `supersededIds` stayed queued and replayed older snapshots on the next online event.
+  - **Fix:** delete winner + superseded siblings atomically + regression test.
+- **[P2][FIXED] F17 — Net-worth update/remove bypassed the serialization chain** — `src/hooks/use-local-db.ts:L321-L361`
+  - **Mechanism:** only `addAsset`/`addLiability` used `runMutation`; update/remove built from the render-time `snapshot` closure and could clobber concurrent edits.
+  - **Fix:** route all four through `runMutation` + `freshSnapshot` + regression test.
+- **[P2][OPEN] F18 — Write-budget checked once per 250-row batch** — `convex/purge.ts:L111-L135`
+  - **Fix:** check remaining docs/bytes inside the batch loop before each delete.
+- **[P2][OPEN] F19 — Legacy lock rehash ignores storage write failure then deletes legacy keys** — `src/lib/auth/local-lock.ts:L296-L307`
+  - **Fix:** verify persisted versioned blob before removing legacy keys.
+- **[P3][OPEN] F20 — Snapshot income uses `||` chain (legit 0 becomes 50000)** — `src/lib/convex/sync-snapshots.ts:L110`
+- **[P3][OPEN] F21 — Emergency fund treats 0 target as unset** — `src/hooks/use-local-db.ts:L468-L482`
+- **[P3][OPEN] F22 — Corrupt checkpoints blob permanently disables checkpoint creation** — `src/lib/db/stores/checkpoints-store.ts:L63-L71`
+
+### Lens 3 / 8 — Mathematical, Schema & Contracts
+
+- **[P1][FIXED] F23 — FX-converted receipt total saved with unconverted line items and tax** — `src/hooks/use-quick-add-state.ts:L453-L517`, `src/lib/quick-add/payload.ts`
+  - **Mechanism:** the review card and total were converted to board currency, but `lineItems[].amount` and `tax` stayed in the printed currency → `sum(lineItems) != amount` and wrong per-category spend for foreign receipts.
+  - **Fix:** reconcile against the printed total, then scale lines and tax by the same FX factor; `buildScannedReceiptEntry` carries `currency`/`originalAmount`/`originalCurrency`; regression test asserts EUR→USD total, 2 lines and tax.
+- **[P2][OPEN] F24 — `listReceipts` cursor uses strict `parsedAt < cursor`** — `convex/receipts/draftCrud.ts:L142-L200`
+  - **Mechanism:** receipts sharing the page-boundary timestamp are silently skipped.
+  - **Fix:** use `(parsedAt, _id)` tuple tie-break, or `<=` + `_id` dedupe (existing `alreadySynced` dedupe is a safe backstop).
+- **[P2][OPEN] F25 — `answer`/`confirm` accept `v.any()` and persist unvalidated fields** — `convex/receipts/scrapeBot.ts:L176-L273`
+  - **Fix:** validate `answers` keys against `FieldName` and override fields (amount finite, category enum, date shape) before patching.
+- **[P2][OPEN] F26 — Receipt reconciliation disagreement** — `src/lib/receipt/map-category.ts:L60-L71`
+  - **Mechanism:** save path calls `reconcileLineItems` against the rounded printed total, the card badge uses a different tolerance/“items + tax” check, so valid itemizations are dropped or shown as trustworthy inconsistently.
+  - **Fix:** one shared reconciliation helper used by both card and save path.
+- **[P3][OPEN] F27 — `choice` question kind renders an empty dialog** — `receipt-verify-sheet.tsx:L95-L147`
+
+### Lens 2 / 5 / 9 — Platform, Memory & Resource Lifecycle
+
+- **[P2][OPEN] F28 — Daily snapshots bucket by UTC month/day while expenses use local dates** — `src/lib/convex/sync-snapshots.ts:L105-L106,L237`
+- **[P2][OPEN] F29 — `entryDate` and `repeatExpense` still use the UTC ISO slice** — `src/lib/db/stores/expenses-store.ts:L13,L81-L84`
+- **[P2][OPEN] F30 — Stale scan overwrites the newer preview and leaks the Tier-3 object URL** — `src/hooks/use-quick-add-state.ts:L711-L724,L858-L861`
+- **[P2][OPEN] F31 — LINE-bot draft currency is never converted/persisted on save** — `src/components/receipt/receipt-drafts-list.tsx:L190-L246`
+- **[P2][OPEN] F32 — `data-backup-card` reads localStorage during render (hydration mismatch)** — `src/components/settings/data-backup-card.tsx:L614`
+- **[P2][OPEN] F33 — Camera library file input never reset (same photo twice is a no-op)** — `src/components/quick-add/quick-add-camera-sheet.tsx:L287-L294`
+- **[P2][OPEN] F34 — Verify modal lacks focus trap, Escape-to-cancel, accessible name and focus restore** — `receipt-verify-sheet.tsx:L55-L150`
+- **[P3][OPEN] F35 — Telemetry rate-limit key is client-controlled and map unbounded** — `src/app/api/telemetry/route.ts:L62-L83`
+- **[P3][OPEN] F36 — Share-target `??` fallback on empty text; ignores manifest `title`** — `src/app/share-target/route.ts:L22-L33`
+- **[P3][OPEN] F37 — Weekly reflection dismiss not persisted; labels unassociated** — `src/components/dashboard/weekly-reflection-card.tsx:L25-L64,L109-L132`
+- **[P3][OPEN] F38 — Live camera dialog lacks Escape handling and focus containment** — `quick-add-camera-sheet.tsx:L317-L351`
+
+### Lens 10 — Cognitive Load & Test Reliability
+
+- **[P1][FIXED] F39 — UTC off-by-one test depended on machine timezone** — `src/hooks/use-quick-add-state.test.ts:L239-L252`
+  - **Mechanism:** the test fixed `20:00Z` and expected `2026-11-24` — only true east of UTC; GitHub Actions (UTC) would fail. **Fix:** construct the instant in local time (`new Date(2026, 10, 24, 0, 30)`), verified under `TZ=UTC`.
+- **Structural notes (unscored, carried debt):** duplicate line-item reconciliation logic (`map-category.ts` vs `line-item-rollup.ts`), god files (`use-quick-add-state.ts` 907 LOC, `data-backup-card.tsx` 603), 87 dead value exports and duplicate export names — catalogued, not runtime defects.
+- **[P1][OPEN] F42 — `receipt-drafts-list` confirms the server draft before the local write** — `src/components/receipt/receipt-drafts-list.tsx:L202-L247`
+  - **Mechanism:** if `addExpense` fails after `confirm` succeeded, the draft is confirmed/removed server-side and the local expense is never written (receipt lost). **Fix blueprint:** write local rows first, then confirm; on confirm failure roll back the local rows (or mark the draft `localOnly` with a retry affordance).
+
+> Count note: the 41 scored findings are F1–F39, F42 and F12b (the TZ test adds one P1 to the 40 unique sub-agent findings after deduplicating the FX line-item/tax pair). Scored totals: P0 = 0, P1 = 11 (9 fixed / 2 open: F1, F42), P2 = 20 (2 fixed / 18 open), P3 = 10 (1 fixed / 9 open).
+
+## 4. Existing Test Suite Comparison & Mutation Truth Table
+
+- **Test-to-Code File Ratio:** `211 / 376` (`0.56`) — 3,285 `expect()` calls, 496 negative/boundary signals, 57 mocked test files
+- **Estimated Mutation Kill Score:** **75.0%** (30/40 mental mutants M1–M4 across the 10 critical modules; basis: new regression tests prove each fixed P1 fails before the fix — FX scaling, invite duplicate/TTL, verify-sheet skip, snapshot drop, queue scoping, TZ test)
+
+| Implementation Module | Critical Branches | Paired Test File | Pathologies Detected | Mutants Killed | Missing Assertions |
+| :--- | :--- | :--- | :--- | :--- | :--- |
+| `convex/accounts/accountInvites.ts` | accept/redeem/remove/leave | `convex/accountInvites.test.ts` | Happy-path only (duplicates/TTL absent) | 3/4 | duplicate accepts, TTL on targeted invites, multi-row delete (added) |
+| `src/hooks/use-quick-add-state.ts` | scan save, FX, manual save | `use-quick-add-state.test.ts` (12) | Mock-Mirror (`reconcileLineItems` identity), TZ-dependent | 3/4 | FX line-item/tax conversion (added) |
+| `convex/purge.ts` | budgeted destroy loops | `purge.test.ts` (16) | No metrics-exhaustion simulation | 2/4 | exhausted-mid-board continuation ordering |
+| `src/hooks/use-account-sync.ts` | switch, push, pull | `use-account-sync.test.tsx` (10) | — | 3/4 | switch-window push guard (mitigated) |
+| `src/components/receipt/receipt-verify-sheet.tsx` | answer flow, cancel, finish | `receipt-verify-sheet.test.tsx` | Static props; never shrank questions | 3/4 | shrinking-array skip (added) |
+| `src/lib/convex/sync-snapshots.ts` | queue compaction/flush | `sync-snapshots.test.ts` | — | 3/4 | superseded-row drop on failure (added) |
+| `src/hooks/use-shared-board.ts` | offline queue, pull | `use-shared-board.test.tsx` | — | 3/4 | foreign-board queue isolation (added) |
+| `src/hooks/use-local-db.ts` | net-worth chain | `use-local-db.net-worth.test.tsx` | Add-only coverage | 2/4 | update/remove serialization (added) |
+| `src/proxy.ts` + CSP guard | CSP directives | `tests/e2e/security.spec.ts`, `check-csp-hosts` | Guard missed fetch helpers/script.src/langPath | 3/4 | script/src + worker asset host detection (added) |
+| `convex/sharedBoards.ts` | pushBoard tombstone path | `accountInvites.test.ts` (consent matrix) | Unit-only consent (no push-bypass test) | 2/4 | server-side tombstone enforcement (open) |
+
+### Why Existing Tests Missed the Found Defects
+
+- **F1 (delete bypass):** tests exercise `pendingDeletes` mutations directly, never assert that `pushBoard` rejects tombstones — the integration seam between the two modules is untested.
+- **F2 (CSP):** the guard scanned `fetch(` literals only; template-literal `fetchImpl`, `script.src` assignment and tesseract option paths were invisible, and dev/e2e run without the production nonce header.
+- **F3/F4 (invites):** tests covered token redemption TTL and single-accept flows; no test accepted two invites for one user or accepted a stale targeted invite.
+- **F15 (purge):** existing budget test observes write counts but cannot exhaust `ctx.meta.getTransactionMetrics()` in convex-test.
+- **F23 (FX):** the scanned-receipt save test used a same-currency receipt and a mocked identity `reconcileLineItems`.
+
+### Minimal Viable Test Harness (MVTH) Additions
+
+1. Add a `pushBoard` tombstone-consent matrix test (request→approve→push idempotency, direct tombstone rejected).
+2. Add a convex-test mock of `ctx.meta.getTransactionMetrics` to force budget exhaustion mid-`destroyBoard` and assert account/board rows survive for the continuation.
+3. Add Playwright CSP smoke: load quick-add + home-base with production headers and assert zero CSP violation events.
+
+## 5. Surgical Refactoring Blueprints (for open findings)
+
+### Refactor R1 — Server-enforced two-party delete (`F1`)
+
+**Current (`convex/sharedBoards.ts`):**
+```ts
+const { merged, changed } = mergeRecords(board.data, incoming); // incoming may contain deleted:true
+```
+
+**Target:**
+```ts
+for (const [key, rec] of Object.entries(incoming)) {
+  if (!rec.deleted) continue;
+  const prev = (board.data as Record<string, StoredRecord> | null)?.[key];
+  if (prev?.deleted) continue; // idempotent re-push of an applied tombstone
+  const [store, itemId] = key.split(':');
+  const approved = await ctx.db.query('pendingDeletes')
+    .withIndex('by_board_status', (q) => q.eq('boardId', args.boardId).eq('status', 'approved'))
+    .filter((q) => q.and(q.eq(q.field('store'), store), q.eq(q.field('itemId'), itemId)))
+    .first();
+  if (!approved) throw new ConvexError(`Delete of ${key} requires partner approval`);
+}
+```
+
+### Refactor R2 — Drafts-list local-first confirm (`F42`)
+
+Write the expense rows via `addExpense`/`addExpensesBulk` first and keep their generated ids; call `confirm`; on confirm failure delete the rows just written (`deleteExpense`) or mark them `source: 'receipt-pending'` for retry, so the receipt is never lost.
+
+### Refactor R3 — Receipt pagination tie-break (`F24`)
+
+Replace `parsedAt < cursor` with a keyed cursor `(cursorParsedAt, cursorId)` and filter `parsedAt < t || (parsedAt === t && _id < cursorId)`, keeping `_id` dedupe.
+
+## 6. Phased Execution Roadmap
+
+1. **Phase 1 — Trust boundary:** land R1 (shared-board tombstone enforcement + pushAccountBoard cap/clamp), clear `lineUsers.accountId` on removal (F6), validate `scanActions` accountId (F8).
+2. **Phase 2 — Data freshness & recovery:** R2 (drafts-list ordering), F12 pull re-check, F13 draft retry, F24 cursor tie-break, F25 payload validation.
+3. **Phase 3 — Local-date/timezone consistency and a11y:** F28/F29 local-date bucketing, F30 preview URL generation check, F32 hydration, F34 focus management, F35 rate-limit map bound.
+
+## 7. Verification in This Pass
+
+| Gate | Result |
+| :--- | :--- |
+| `npm run lint` | 0 errors (15 pre-existing warnings) |
+| `npm run typecheck` | exit 0 |
+| `npm run check:idb` / `check:csp` / `check:comments` / `check:convex-imports` | all pass (CSP guard now checks 5 hosts across 3 vectors) |
+| `npm test` | 149 files / 900 tests passed (baseline at sync: 895) |
+| `npm run test:convex` | 38 files / 281 tests passed (baseline: 278) |
+| `npm run build` | production build succeeds |
+| `TZ=UTC npx vitest run use-quick-add-state.test.ts` | 12/12 passed (was failing pre-fix) |

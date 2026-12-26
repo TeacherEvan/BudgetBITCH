@@ -24,11 +24,12 @@ const COPY = {
 
 function readStored(): StoredChoice | null {
   if (typeof window === "undefined") return null;
-  const raw = localStorage.getItem(STORAGE_KEY);
-  if (!raw) return null;
   try {
+    const raw = localStorage.getItem(STORAGE_KEY);
+    if (!raw) return null;
     return JSON.parse(raw) as StoredChoice;
   } catch {
+    // Storage blocked (private mode / sandbox) or corrupt JSON — treat as no choice.
     return null;
   }
 }

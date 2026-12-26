@@ -53,48 +53,14 @@ import {
   getCriticalExpenseCommitment,
   generateId,
 } from '@/lib/db/local-db';
-import { BOARD_CHANGED_EVENT, type BoardChangedDetail } from '@/lib/types/budget';
-import { getActiveSharedDeleteGuard } from '@/components/shared-board/shared-delete-guard-provider';
-import { notify } from '@/lib/ui/notice';
+import { useCollectionStore, runSharedDelete } from './use-collection-store';
+import { useDatabaseListener, useRequestSeq } from './db-listener';
 
-/**
- * Helper hook to register a window event listener that re-fetches local DB state
- * whenever the local board data changes (e.g. from partner sync pulls or account switches).
- * When `relevantStores` is specified, local mutations that only touch unrelated stores
- * are ignored to avoid redundant IndexedDB read amplification across all mounted hooks.
- */
-export function useDatabaseListener(callback: () => void, relevantStores?: readonly string[]) {
-  useEffect(() => {
-    if (typeof window === 'undefined') return;
-    const handler = (event: Event) => {
-      const detail = (event as CustomEvent<BoardChangedDetail | undefined>).detail;
-      if (
-        relevantStores &&
-        relevantStores.length > 0 &&
-        detail?.source === 'local' &&
-        Array.isArray(detail.stores) &&
-        detail.stores.length > 0 &&
-        !detail.stores.some((s) => relevantStores.includes(s))
-      ) {
-        return;
-      }
-      callback();
-    };
-    window.addEventListener(BOARD_CHANGED_EVENT, handler);
-    return () => window.removeEventListener(BOARD_CHANGED_EVENT, handler);
-  }, [callback, relevantStores]);
-}
+/** Shared comparator for date-ordered collections. */
+const byDateDesc = (a: { date: string }, b: { date: string }) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0);
 
-/**
- * Request-sequence guard: bump the counter per load; responses whose seq no
- * longer matches are stale and dropped (replaces per-hook mounted flags, which
- * leaked on event-triggered loads). No hook signature changes.
- */
-export function useRequestSeq() {
-  return useRef(0);
-}
+export { useDatabaseListener, useRequestSeq } from './db-listener';
 
-/** Standard return addendum: surface load failures instead of fake `loading:false`. */
 export type LoadState = { loading: boolean; error: Error | null };
 
 const WIZARD_PROFILE_STORES = ['wizardProfile'] as const;
@@ -150,287 +116,109 @@ export function useWizardProfile() {
 
 // Expenses
 export function useExpenses() {
-  const [expenses, setExpenses] = useState<ExpenseEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const reqSeq = useRequestSeq();
-
-  const load = useCallback(() => {
-    const mySeq = ++reqSeq.current;
-    getExpenses().then(e => {
-      if (reqSeq.current !== mySeq) return;
-      setExpenses([...e].sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-      setError(null);
-      setLoading(false);
-    }).catch((e: unknown) => {
-      if (reqSeq.current !== mySeq) return;
-      setError(e instanceof Error ? e : new Error(String(e)));
-      setLoading(false);
-    });
-  }, [reqSeq]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useDatabaseListener(load, EXPENSES_STORES);
+  const { items: expenses, setItems: setExpenses, loading, error } = useCollectionStore(getExpenses, EXPENSES_STORES, byDateDesc);
 
   const add = useCallback(async (expense: Omit<ExpenseEntry, 'id'>) => {
     const newExpense = { ...expense, id: generateId() };
     await addExpense(newExpense);
-    setExpenses(prev => [...prev, newExpense].sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-  }, []);
+    setExpenses(prev => [...prev, newExpense].sort(byDateDesc));
+  }, [setExpenses]);
 
   const update = useCallback(async (expense: ExpenseEntry) => {
     await updateExpense(expense);
-    setExpenses(prev => prev.map(e => e.id === expense.id ? expense : e)
-      .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-  }, []);
+    setExpenses(prev => prev.map(e => e.id === expense.id ? expense : e).sort(byDateDesc));
+  }, [setExpenses]);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      // Two-party consent: raise a server-side request; the item stays until
-      // the partner approves (delete executes server-side, then re-syncs down).
-      try {
-        await guard.requestDelete('expenses', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteExpense(id);
+    if (await runSharedDelete('expenses', id, () => deleteExpense(id))) return;
     setExpenses(prev => prev.filter(e => e.id !== id));
-  }, []);
+  }, [setExpenses]);
 
-  const getByCategory = useCallback(async (category: ExpenseCategory) => {
-    return getExpensesByCategory(category);
-  }, []);
+  const getByCategory = useCallback(async (category: ExpenseCategory) => getExpensesByCategory(category), []);
 
   return { expenses, loading, error, add, update, remove, getByCategory };
 }
 
 // Incomes
 export function useIncomes() {
-  const [incomes, setIncomes] = useState<IncomeEntry[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const reqSeq = useRequestSeq();
-
-  const load = useCallback(() => {
-    const mySeq = ++reqSeq.current;
-    getIncomes().then(inc => {
-      if (reqSeq.current !== mySeq) return;
-      setIncomes([...inc].sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-      setError(null);
-      setLoading(false);
-    }).catch((e: unknown) => {
-      if (reqSeq.current !== mySeq) return;
-      setError(e instanceof Error ? e : new Error(String(e)));
-      setLoading(false);
-    });
-  }, [reqSeq]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useDatabaseListener(load, INCOMES_STORES);
+  const { items: incomes, setItems: setIncomes, loading, error } = useCollectionStore(getIncomes, INCOMES_STORES, byDateDesc);
 
   const add = useCallback(async (income: Omit<IncomeEntry, 'id' | 'createdAt'>) => {
-    const newIncome = {
-      ...income,
-      id: generateId(),
-      createdAt: new Date().toISOString()
-    };
+    const newIncome = { ...income, id: generateId(), createdAt: new Date().toISOString() };
     await addIncome(newIncome);
-    setIncomes(prev => [...prev, newIncome].sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-  }, []);
+    setIncomes(prev => [...prev, newIncome].sort(byDateDesc));
+  }, [setIncomes]);
 
   const update = useCallback(async (income: IncomeEntry) => {
     await updateIncome(income);
-    setIncomes(prev => prev.map(i => i.id === income.id ? income : i)
-      .sort((a, b) => (b.date > a.date ? 1 : b.date < a.date ? -1 : 0)));
-  }, []);
+    setIncomes(prev => prev.map(i => i.id === income.id ? income : i).sort(byDateDesc));
+  }, [setIncomes]);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      try {
-        await guard.requestDelete('incomes', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteIncome(id);
+    if (await runSharedDelete('incomes', id, () => deleteIncome(id))) return;
     setIncomes(prev => prev.filter(i => i.id !== id));
-  }, []);
+  }, [setIncomes]);
 
   return { incomes, loading, error, add, update, remove };
 }
 
 // Budgets
 export function useBudgets() {
-  const [budgets, setBudgets] = useState<BudgetCategory[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const reqSeq = useRequestSeq();
-
-  const load = useCallback(() => {
-    const mySeq = ++reqSeq.current;
-    getAllBudgets().then(b => {
-      if (reqSeq.current !== mySeq) return;
-      setBudgets(b);
-      setError(null);
-      setLoading(false);
-    }).catch((e: unknown) => {
-      if (reqSeq.current !== mySeq) return;
-      setError(e instanceof Error ? e : new Error(String(e)));
-      setLoading(false);
-    });
-  }, [reqSeq]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useDatabaseListener(load, BUDGETS_STORES);
+  const { items: budgets, setItems: setBudgets, loading, error } = useCollectionStore(getAllBudgets, BUDGETS_STORES);
 
   const save = useCallback(async (budget: BudgetCategory) => {
     await saveBudgetCategory(budget);
     setBudgets(prev => {
       const exists = prev.find(b => b.category === budget.category);
-      if (exists) {
-        return prev.map(b => b.category === budget.category ? budget : b);
-      }
-      return [...prev, budget];
+      return exists ? prev.map(b => b.category === budget.category ? budget : b) : [...prev, budget];
     });
-  }, []);
+  }, [setBudgets]);
 
-  const get = useCallback(async (category: ExpenseCategory) => {
-    return getBudgetCategory(category);
-  }, []);
+  const get = useCallback(async (category: ExpenseCategory) => getBudgetCategory(category), []);
 
   return { budgets, loading, error, save, get };
 }
 
 // Bills
 export function useBills() {
-  const [bills, setBills] = useState<Bill[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const reqSeq = useRequestSeq();
-
-  const load = useCallback(() => {
-    const mySeq = ++reqSeq.current;
-    getAllBills().then(b => {
-      if (reqSeq.current !== mySeq) return;
-      setBills(b);
-      setError(null);
-      setLoading(false);
-    }).catch((e: unknown) => {
-      if (reqSeq.current !== mySeq) return;
-      setError(e instanceof Error ? e : new Error(String(e)));
-      setLoading(false);
-    });
-  }, [reqSeq]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useDatabaseListener(load, BILLS_STORES);
+  const { items: bills, setItems: setBills, loading, error } = useCollectionStore(getAllBills, BILLS_STORES);
 
   const add = useCallback(async (bill: Bill) => {
     await addBill(bill);
     setBills(prev => [...prev, bill]);
-  }, []);
+  }, [setBills]);
 
   const update = useCallback(async (bill: Bill) => {
     await updateBill(bill);
     setBills(prev => prev.map(b => b.id === bill.id ? bill : b));
-  }, []);
+  }, [setBills]);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      try {
-        await guard.requestDelete('bills', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteBill(id);
+    if (await runSharedDelete('bills', id, () => deleteBill(id))) return;
     setBills(prev => prev.filter(b => b.id !== id));
-  }, []);
+  }, [setBills]);
 
   return { bills, loading, error, add, update, remove };
 }
 
 // Savings Goals
 export function useSavingsGoals() {
-  const [goals, setGoals] = useState<SavingsGoal[]>([]);
-  const [loading, setLoading] = useState(true);
-  const [error, setError] = useState<Error | null>(null);
-  const reqSeq = useRequestSeq();
-
-  const load = useCallback(() => {
-    const mySeq = ++reqSeq.current;
-    getAllSavingsGoals().then(g => {
-      if (reqSeq.current !== mySeq) return;
-      setGoals(g);
-      setError(null);
-      setLoading(false);
-    }).catch((e: unknown) => {
-      if (reqSeq.current !== mySeq) return;
-      setError(e instanceof Error ? e : new Error(String(e)));
-      setLoading(false);
-    });
-  }, [reqSeq]);
-
-  useEffect(() => {
-    load();
-  }, [load]);
-
-  useDatabaseListener(load, SAVINGS_GOALS_STORES);
+  const { items: goals, setItems: setGoals, loading, error } = useCollectionStore(getAllSavingsGoals, SAVINGS_GOALS_STORES);
 
   const add = useCallback(async (goal: SavingsGoal) => {
     await addSavingsGoal(goal);
     setGoals(prev => [...prev, goal]);
-  }, []);
+  }, [setGoals]);
 
   const update = useCallback(async (goal: SavingsGoal) => {
     await updateSavingsGoal(goal);
     setGoals(prev => prev.map(g => g.id === goal.id ? goal : g));
-  }, []);
+  }, [setGoals]);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      try {
-        await guard.requestDelete('savingsGoals', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteSavingsGoal(id);
+    if (await runSharedDelete('savingsGoals', id, () => deleteSavingsGoal(id))) return;
     setGoals(prev => prev.filter(g => g.id !== id));
-  }, []);
+  }, [setGoals]);
 
   return { goals, loading, error, add, update, remove };
 }
@@ -531,20 +319,24 @@ export function useNetWorth() {
   }, [freshSnapshot, runMutation]);
 
   const updateAsset = useCallback(async (asset: Asset) => {
-    if (!snapshot) return;
-    const newAssets = snapshot.assets.map(a => a.id === asset.id ? asset : a);
-    const newSnapshot = { ...snapshot, assets: newAssets };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newAssets = base.assets.map(a => a.id === asset.id ? asset : a);
+      const newSnapshot = { ...base, assets: newAssets };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const removeAsset = useCallback(async (id: string) => {
-    if (!snapshot) return;
-    const newAssets = snapshot.assets.filter(a => a.id !== id);
-    const newSnapshot = { ...snapshot, assets: newAssets };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newAssets = base.assets.filter(a => a.id !== id);
+      const newSnapshot = { ...base, assets: newAssets };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const addLiability = useCallback(async (liability: Liability) => {
     await runMutation(async () => {
@@ -557,20 +349,24 @@ export function useNetWorth() {
   }, [freshSnapshot, runMutation]);
 
   const updateLiability = useCallback(async (liability: Liability) => {
-    if (!snapshot) return;
-    const newLiabilities = snapshot.liabilities.map(l => l.id === liability.id ? liability : l);
-    const newSnapshot = { ...snapshot, liabilities: newLiabilities };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newLiabilities = base.liabilities.map(l => l.id === liability.id ? liability : l);
+      const newSnapshot = { ...base, liabilities: newLiabilities };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const removeLiability = useCallback(async (id: string) => {
-    if (!snapshot) return;
-    const newLiabilities = snapshot.liabilities.filter(l => l.id !== id);
-    const newSnapshot = { ...snapshot, liabilities: newLiabilities };
-    await saveNetWorthSnapshot(newSnapshot);
-    setSnapshot(newSnapshot);
-  }, [snapshot]);
+    await runMutation(async () => {
+      const base = await freshSnapshot();
+      const newLiabilities = base.liabilities.filter(l => l.id !== id);
+      const newSnapshot = { ...base, liabilities: newLiabilities };
+      await saveNetWorthSnapshot(newSnapshot);
+      setSnapshot(newSnapshot);
+    });
+  }, [freshSnapshot, runMutation]);
 
   const totalAssets = snapshot?.assets.reduce((sum, a) => sum + a.value, 0) || 0;
   const totalLiabilities = snapshot?.liabilities.reduce((sum, l) => sum + l.value, 0) || 0;
@@ -635,19 +431,7 @@ export function useSubscriptions() {
   }, []);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      try {
-        await guard.requestDelete('expenses', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteExpense(id);
+    if (await runSharedDelete('expenses', id, () => deleteExpense(id))) return;
     setSubscriptions(prev => prev.filter(s => s.id !== id));
   }, []);
 
@@ -756,19 +540,7 @@ export function useDebtPayoff() {
   }, []);
 
   const remove = useCallback(async (id: string) => {
-    const guard = getActiveSharedDeleteGuard();
-    if (guard?.isShared) {
-      try {
-        await guard.requestDelete('debts', id);
-        notify('Delete sent to your partner for approval.', 'info');
-        return;
-      } catch (e) {
-        console.error('Shared delete request failed:', e);
-        notify('Failed to send delete request to partner.', 'error');
-        throw e;
-      }
-    }
-    await deleteDebt(id);
+    if (await runSharedDelete('debts', id, () => deleteDebt(id))) return;
     setDebts(prev => prev.filter(d => d.id !== id));
   }, []);
 

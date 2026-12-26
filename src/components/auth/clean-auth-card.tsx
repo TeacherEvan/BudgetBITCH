@@ -211,7 +211,7 @@ export function CleanAuthCard({ initialFlow, redirectTo = "/dashboard" }: CleanA
               flow={flow}
               redirectTo={redirectTo}
               submitLabel={flow === "signIn" ? "Sign In" : "Sign Up"}
-              emailLabel="Email / Username"
+              emailLabel="Email address"
               passwordLabel="Password"
               helperText=""
             />

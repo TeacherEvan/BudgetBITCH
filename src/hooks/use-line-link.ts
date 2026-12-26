@@ -29,13 +29,15 @@ function loadLiffSdk(): Promise<void> {
     );
     if (existing) {
       // Already loading/loaded; wait for it to be ready.
+      let guard: ReturnType<typeof setTimeout> | undefined;
       const check = setInterval(() => {
         if (window.liff) {
           clearInterval(check);
+          clearTimeout(guard);
           resolve();
         }
       }, 50);
-      setTimeout(() => {
+      guard = setTimeout(() => {
         clearInterval(check);
         reject(new Error('LIFF SDK failed to initialize'));
       }, 10000);

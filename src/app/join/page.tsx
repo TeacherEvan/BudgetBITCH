@@ -1,7 +1,7 @@
 // app/join/page.tsx
 'use client';
 
-import { useEffect, useState, useCallback } from 'react';
+import { useEffect, useState, useCallback, useRef } from 'react';
 import { useSearchParams, useRouter } from 'next/navigation';
 import { useLocale } from 'next-intl';
 import { useConvexAuth } from '@convex-dev/auth/react';
@@ -15,6 +15,7 @@ export default function JoinPage() {
   const locale = useLocale();
   const params = useSearchParams();
   const router = useRouter();
+  const navTimerRef = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   const { redeemInviteToken } = useAccounts();
   const { isLoading: authLoading, isAuthenticated } = useConvexAuth();
 
@@ -45,13 +46,14 @@ export default function JoinPage() {
     // Wait for auth to resolve; unauthenticated users are redirected above.
     if (authLoading || !isAuthenticated) return;
     let active = true;
+    navTimerRef.current = undefined;
     (async () => {
       try {
         await redeemInviteToken(code);
         if (!active) return;
         setStatus('done');
         // Head to the dashboard (now switched to the joined account).
-        setTimeout(() => router.push('/dashboard'), 900);
+        navTimerRef.current = setTimeout(() => router.push('/dashboard'), 900);
       } catch (e) {
         if (!active) return;
         setStatus('error');
@@ -62,6 +64,15 @@ export default function JoinPage() {
       active = false;
     };
   }, [code, status, authLoading, isAuthenticated, redeemInviteToken, router, t]);
+
+  // Clear the post-join redirect when the page itself unmounts — not when the
+  // status flips to 'done' (that status change is what schedules the timer).
+  useEffect(
+    () => () => {
+      if (navTimerRef.current) clearTimeout(navTimerRef.current);
+    },
+    [],
+  );
 
   return (
     <div className="bb-viewport-fill bg-[var(--bg-base)]">

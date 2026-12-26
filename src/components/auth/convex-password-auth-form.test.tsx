@@ -102,13 +102,13 @@ describe("ConvexPasswordAuthForm", () => {
         flow="signUp"
         redirectTo="/dashboard"
         submitLabel="Sign Up"
-        emailLabel="Email / Username"
+        emailLabel="Email address"
         passwordLabel="Password"
         helperText=""
       />,
     );
 
-    fireEvent.change(screen.getByLabelText(/email \/ username/i), {
+    fireEvent.change(screen.getByLabelText(/email address/i), {
       target: { value: "newuser@example.com" },
     });
     fireEvent.change(screen.getByLabelText(/^password$/i), {

@@ -285,7 +285,10 @@ export async function syncDailySnapshot(): Promise<{ success: boolean; date: str
 export function registerSyncWorker() {
   if (
     typeof window !== 'undefined' &&
-    'serviceWorker' in navigator &&
+    typeof navigator !== 'undefined' &&
+    // Property presence alone is not enough — it can be defined yet undefined
+    // in browsers/webviews without Service Worker support.
+    Boolean(navigator.serviceWorker) &&
     // In-app webviews (LINE, WhatsApp, etc.) often break the SW + cookie auth;
     // skip registration there to avoid hijacked fetches and stale shells.
     !/Line\/|WhatsApp|FBAN|FBAV|Instagram|LinkedInApp|Telegram/i.test(
@@ -401,7 +404,15 @@ export async function flushOfflineQueue() {
           // the queue can't wedge the app in an infinite error loop.
           const fails = ((item as { failCount?: number }).failCount ?? 0) + 1;
           if (item.id !== undefined && fails >= 3) {
-            await db.delete('syncQueue', item.id);
+            // Drop the winner AND the same-day rows it superseded. Leaving the
+            // older siblings behind would replay them on the next online event
+            // and overwrite the cloud snapshot with stale data.
+            const tx = db.transaction('syncQueue', 'readwrite');
+            await tx.store.delete(item.id);
+            for (const id of day.supersededIds) {
+              await tx.store.delete(id);
+            }
+            await tx.done;
             console.warn(`Dropped permanently-failing offline snapshot after ${fails} attempts.`);
           } else if (item.id !== undefined) {
             await db.put('syncQueue', { ...item, failCount: fails });

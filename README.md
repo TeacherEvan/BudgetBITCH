@@ -295,6 +295,16 @@ open-ended scraping. Seeded assumptions keep the wizard responsive, then
 higher-trust data refines those defaults when available. Major assumptions are
 labeled verified, estimated, or user-entered so the blueprint stays explainable.
 
+## Support this project
+
+Budget Boss is free and private. If it helps you, you can support its
+development through any of the links below — every one of them lands on the
+same shared donation page.
+
+- **Donation hub** (cards / EFT via Paystack, plus Ko-fi and Wise): https://shape-keeper.vercel.app/donate.html?game=budget-boss
+- **Ko-fi:** https://ko-fi.com/et890601
+- **Wise:** https://wise.com/pay/me/ewaldtb
+
 ## Screenshots
 
 Captured from the running app (August 2026).
