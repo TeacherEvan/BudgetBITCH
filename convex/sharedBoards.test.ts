@@ -342,4 +342,27 @@ describe("pushBoard two-party delete enforcement (F1)", () => {
     const board = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
     expect(board.data["netWorthSnapshots:2026-12-01"].deleted).toBe(true);
   });
+
+  test("refuses { value: null } without deleted: true over a live shared record", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: null, updatedAt: now } },
+      updatedAt: now,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual(["expenses:e1"]);
+
+    const board = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].value.amount).toBe(120);
+  });
 });

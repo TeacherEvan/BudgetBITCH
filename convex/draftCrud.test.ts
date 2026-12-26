@@ -371,4 +371,58 @@ describe("listReceipts - index-safe windowed pagination", () => {
     expect(new Set(collected).size).toBe(3);
     expect(collected.sort()).toEqual([a, b, c].sort());
   });
+
+  test("(h) malformed or wrong-table cursors fall back cleanly without throwing", async () => {
+    const userId = await seedUser(t, "badcursor");
+    const r1 = await insertReceipt(t, {
+      userId,
+      amount: 10,
+      merchant: "R1",
+      category: "food",
+      parsedAt: 1000,
+      source: "app",
+      status: "draft",
+      imageMimeType: "image/jpeg",
+      imageSizeBytes: 10,
+      geminiModel: "gemini-2.5-flash",
+    });
+    const r2 = await insertReceipt(t, {
+      userId,
+      amount: 20,
+      merchant: "R2",
+      category: "food",
+      parsedAt: 2000,
+      source: "app",
+      status: "draft",
+      imageMimeType: "image/jpeg",
+      imageSizeBytes: 10,
+      geminiModel: "gemini-2.5-flash",
+    });
+
+    // Empty timePart ":abc" and blank whitespace cursor must not coerce to timestamp 0.
+    const colonRes = await asUser(userId).query(api.receipts.draftCrud.listReceipts, {
+      cursor: ":abc",
+      limit: 10,
+    });
+    expect(colonRes.receipts.map((r: any) => r._id).sort()).toEqual([r1, r2].sort());
+
+    const blankRes = await asUser(userId).query(api.receipts.draftCrud.listReceipts, {
+      cursor: "   ",
+      limit: 10,
+    });
+    expect(blankRes.receipts.map((r: any) => r._id).sort()).toEqual([r1, r2].sort());
+
+    // Invalid receipt id and wrong-table id must be ignored via normalizeId, not crash ctx.db.get.
+    const invalidIdRes = await asUser(userId).query(api.receipts.draftCrud.listReceipts, {
+      cursor: "2000:not-an-id",
+      limit: 10,
+    });
+    expect(invalidIdRes.receipts.map((r: any) => r._id)).toEqual([r1]);
+
+    const wrongTableRes = await asUser(userId).query(api.receipts.draftCrud.listReceipts, {
+      cursor: `2000:${userId}`,
+      limit: 10,
+    });
+    expect(wrongTableRes.receipts.map((r: any) => r._id)).toEqual([r1]);
+  });
 });

@@ -126,6 +126,36 @@ describe('rollupCategoryActuals', () => {
     expect(actuals.food).toBe(85);
     expect(actuals.entertainment).toBe(40);
   });
+
+  it('attributes tax to the parent expense category on tax-inclusive receipts so totals match', () => {
+    const actuals = rollupCategoryActuals([
+      makeExpense({
+        id: 'tax-1',
+        category: 'food',
+        amount: 115,
+        tax: 15,
+        lineItems: [
+          item('Groceries', 50, 'food'),
+          item('Board game', 50, 'entertainment'),
+        ],
+      }),
+    ]);
+
+    expect(hasTrustworthyLineItems(makeExpense({
+      id: 'tax-1',
+      category: 'food',
+      amount: 115,
+      tax: 15,
+      lineItems: [
+        item('Groceries', 50, 'food'),
+        item('Board game', 50, 'entertainment'),
+      ],
+    }))).toBe(true);
+    expect(actuals.food).toBe(65);
+    expect(actuals.entertainment).toBe(50);
+    const total = Object.values(actuals).reduce((sum, v) => sum + v, 0);
+    expect(total).toBe(115);
+  });
 });
 
 describe('hasTrustworthyLineItems', () => {

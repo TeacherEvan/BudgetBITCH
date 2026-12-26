@@ -507,3 +507,50 @@ test("purge of >600 board entries uses bounded continuations and never exceeds t
   );
   expect(remaining).toHaveLength(0);
 });
+
+test("purge clears co-member lineUsers.accountId for the destroyed account only", async () => {
+  const alice = await seedUser("alice");
+  const bob = await seedUser("bob");
+
+  const created = await asUser(alice).mutation(api.accounts.createAccount, {
+    name: "Purged Fam",
+    umbrella: "family",
+  });
+  const bobProfile = await asUser(bob).mutation(api.sharedBoards.ensureProfile, {});
+  await asUser(alice).mutation(api.accounts.inviteByCode, {
+    accountId: created.accountId,
+    code: (bobProfile as any).shareCode,
+  });
+  const invites = await asUser(bob).query(api.accounts.listInvites, {});
+  await asUser(bob).mutation(api.accounts.acceptInvite, {
+    inviteId: invites[0].inviteId,
+  });
+
+  await t.run(async (ctx: any) => {
+    await ctx.db.insert("lineUsers", {
+      lineUserId: "U-bob-purged",
+      userId: bob,
+      accountId: created.accountId,
+      linkedAt: Date.now(),
+    });
+    await ctx.db.insert("lineUsers", {
+      lineUserId: "U-bob-other",
+      userId: bob,
+      accountId: "other-acc",
+      linkedAt: Date.now(),
+    });
+  });
+
+  await asUser(alice).mutation(api.purge.purgeMyAccountData, {});
+
+  const bobLinks = await t.run(async (ctx: any) =>
+    ctx.db
+      .query("lineUsers")
+      .withIndex("by_user", (q: any) => q.eq("userId", bob))
+      .collect(),
+  );
+  const purgedLink = bobLinks.find((l: any) => l.lineUserId === "U-bob-purged");
+  const otherLink = bobLinks.find((l: any) => l.lineUserId === "U-bob-other");
+  expect(purgedLink.accountId).toBeUndefined();
+  expect(otherLink.accountId).toBe("other-acc");
+});

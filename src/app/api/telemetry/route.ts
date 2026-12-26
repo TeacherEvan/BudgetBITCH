@@ -63,17 +63,24 @@ const rateState = new Map<string, RateState>();
 // the map must be bounded independently of the key it is handed.
 const MAX_RATE_KEYS = 5000;
 
+function firstIp(header: string | null): string | undefined {
+  const value = header?.split(",")[0]?.trim();
+  return value ? value : undefined;
+}
+
 function rateKey(req: NextRequest, data: z.infer<typeof Batch>): string {
-  // F35: prefer the server-observed network identity over a client-supplied
-  // sessionId (which can be rotated to bypass the limit). The sessionId is
-  // only a fallback when the platform provides no forwarding headers.
-  const forwarded = req.headers.get("x-forwarded-for");
-  const ip = forwarded?.split(",")[0]?.trim();
-  const origin = req.headers.get("origin");
+  // F35: prefer server-observed network identity headers in reliability order,
+  // then per-session id BEFORE Origin so missing IP headers do not collapse
+  // every user into one shared Origin bucket.
+  const ip =
+    firstIp(req.headers.get("x-vercel-forwarded-for")) ??
+    firstIp(req.headers.get("x-real-ip")) ??
+    firstIp(req.headers.get("x-forwarded-for"));
   if (ip) return `ip:${ip}`;
-  if (origin) return `origin:${origin}`;
   const sessionId = data.logs?.[0]?.sessionId ?? data.metrics?.[0]?.sessionId;
   if (sessionId) return `session:${sessionId}`;
+  const origin = req.headers.get("origin")?.trim();
+  if (origin) return `origin:${origin}`;
   return "origin:anonymous";
 }
 

@@ -396,6 +396,106 @@ describe('answer/confirm payload validation (F25)', () => {
     const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
     expect(row.lineItems[0]).toEqual({ description: 'x'.repeat(200), amount: 12.35, category: 'food' });
   });
+
+  test('confirm rejects non-plain overrides and strips unknown keys from corrections', async () => {
+    const { authedT, draftId } = await draftFor();
+    await expect(
+      authedT.mutation(api.receipts.confirm, { draftId, overrides: 'bad' as any }),
+    ).rejects.toThrow(/plain object/);
+    await expect(
+      authedT.mutation(api.receipts.confirm, { draftId, overrides: [] as any }),
+    ).rejects.toThrow(/plain object/);
+    await expect(
+      authedT.mutation(api.receipts.confirm, { draftId, overrides: null as any }),
+    ).rejects.toThrow(/plain object/);
+
+    await authedT.mutation(api.receipts.confirm, {
+      draftId,
+      overrides: { merchant: 'CLEAN', arbitrary: 'x'.repeat(5000) },
+    });
+    const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.corrections).toEqual({ merchant: 'CLEAN' });
+    expect('arbitrary' in row.corrections).toBe(false);
+  });
+
+  test('confirm validates and persists bot overrides.items', async () => {
+    const { authedT, draftId } = await draftFor();
+    await expect(
+      authedT.mutation(api.receipts.confirm, {
+        draftId,
+        overrides: { items: 'not-an-array' },
+      }),
+    ).rejects.toThrow(/items must be an array/);
+    await expect(
+      authedT.mutation(api.receipts.confirm, {
+        draftId,
+        overrides: { items: Array.from({ length: 101 }, () => ({ title: 'A', type: 'food', amount: 1 })) },
+      }),
+    ).rejects.toThrow(/Too many items/);
+
+    await authedT.mutation(api.receipts.confirm, {
+      draftId,
+      overrides: {
+        items: [{ title: `  ${'P'.repeat(250)}  `, type: 'INVALID', amount: '19.996' }],
+      },
+    });
+    const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.items).toEqual([{ title: 'P'.repeat(200), type: 'other', amount: 20 }]);
+    expect(row.corrections.items).toEqual(row.items);
+  });
+
+  test('answer validates amount, tax, category, date, and currency values', async () => {
+    const { authedT, draftId } = await draftFor();
+    await authedT.run(async (ctx: any) => ctx.db.patch(draftId, { date: '2026-01-10' }));
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: {
+        total: '-999',
+        tax: '-5',
+        category: 'bogus',
+        date: 'not-a-date',
+        currency: '  USDEXTRA123  ',
+      },
+    });
+    const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.amount).toBe(0);
+    expect(row.tax).toBe(0);
+    expect(row.category).toBe('other');
+    expect(row.date).toBe('2026-01-10');
+    expect(row.currency).toBe('USDEXTRA');
+  });
+
+  test('syncOfflineDraft validates answers (amounts, category, date, currency)', async () => {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'SyncVal' }));
+    const authedT = t.withIdentity({ subject: userId });
+
+    const res = await authedT.mutation(api.receipts.syncOfflineDraft, {
+      clientDraftId: 'sync-val-1',
+      payload: {
+        lines: [{ text: 'SHOP 10.00', conf: 90, y: 10, words: [] }],
+        width: 300,
+        height: 400,
+        lang: 'eng',
+        engine: 'tesseract.js@6',
+        capturedAt: Date.now(),
+      },
+      answers: {
+        total: '-42',
+        tax: '-3',
+        category: 'not-real',
+        date: '99/99/9999',
+        currency: '  THB123456789  ',
+      },
+    });
+    const row: any = await authedT.run(async (ctx: any) => ctx.db.get(res.receiptId));
+    expect(row.amount).toBe(0);
+    expect(row.tax).toBe(0);
+    expect(row.category).toBe('other');
+    expect(row.date).toBeUndefined();
+    expect(row.currency).toBe('THB12345');
+  });
 });
 
 describe('scrape accountId ownership validation (F8)', () => {

@@ -170,10 +170,16 @@ export const listReceipts = query({
     let externalCursorTime: number | undefined;
     let cursorId: Id<"receipts"> | undefined;
     if (args.cursor) {
-      const [timePart, idPart] = args.cursor.split(":");
-      const parsed = Number(timePart);
-      if (Number.isFinite(parsed)) externalCursorTime = parsed;
-      if (idPart) cursorId = idPart as Id<"receipts">;
+      const [timePart = "", idPart] = args.cursor.split(":");
+      const trimmedTime = timePart.trim();
+      if (trimmedTime !== "") {
+        const parsed = Number(trimmedTime);
+        if (Number.isFinite(parsed)) externalCursorTime = parsed;
+      }
+      if (idPart) {
+        const normalized = ctx.db.normalizeId("receipts", idPart);
+        if (normalized) cursorId = normalized;
+      }
     }
 
     // Only treat the id as a resumable position when we can see the row it

@@ -4,8 +4,9 @@ import { useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Doc } from '../../../convex/_generated/dataModel';
-import { addExpense, addExpensesBulk, deleteExpense } from '@/lib/db/stores/expenses-store';
+import { addExpense, addExpensesBulk, updateExpense, deleteExpense } from '@/lib/db/stores/expenses-store';
 import { generateId } from '@/lib/db/local-db';
+import { runSharedDelete } from '@/hooks/use-collection-store';
 import { useHaptic } from '@/hooks/use-haptic';
 import { useResolvedCurrency } from '@/hooks/use-currency';
 import { convertReceiptAmount } from '@/components/dashboard/currency-options';
@@ -64,6 +65,42 @@ function formatDate(ts: number): string {
  * discarding deletes the server draft.
  */
 const EMPTY_DRAFTS: DraftRow[] = [];
+const DRAFT_SAVED_ROWS_KEY = 'bb:draftSavedRows:v1';
+
+function loadSavedRowsMap(): Map<string, string[]> {
+  if (typeof window === 'undefined') return new Map();
+  try {
+    const raw = window.localStorage.getItem(DRAFT_SAVED_ROWS_KEY);
+    if (!raw) return new Map();
+    const parsed: unknown = JSON.parse(raw);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) return new Map();
+    const map = new Map<string, string[]>();
+    for (const [k, v] of Object.entries(parsed as Record<string, unknown>)) {
+      if (Array.isArray(v) && v.every((id) => typeof id === 'string')) {
+        map.set(k, v);
+      }
+    }
+    return map;
+  } catch {
+    return new Map();
+  }
+}
+
+function persistSavedRowsMap(map: Map<string, string[]>): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (map.size === 0) {
+      window.localStorage.removeItem(DRAFT_SAVED_ROWS_KEY);
+    } else {
+      window.localStorage.setItem(
+        DRAFT_SAVED_ROWS_KEY,
+        JSON.stringify(Object.fromEntries(map.entries())),
+      );
+    }
+  } catch {
+    // localStorage may be unavailable (private mode); in-memory ref still works.
+  }
+}
 
 export function ReceiptDraftsList() {
   const draftsResult = useQuery(api.receipts.listReceipts, {
@@ -83,10 +120,17 @@ export function ReceiptDraftsList() {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlightIdsRef = useRef<Set<string>>(new Set());
-  // Draft id → expense row ids already written locally for it. Lets a retry
-  // after a failed server confirm replace its rows instead of duplicating
-  // them, and lets Discard clean them up.
-  const savedRowsRef = useRef<Map<string, string[]>>(new Map());
+  // Draft id → expense row ids already written locally for it. Persisted to
+  // localStorage so a retry after a failed server confirm (even after reload)
+  // updates existing rows in place instead of duplicating or bypassing shared
+  // board delete consent, and lets Discard route cleanup through runSharedDelete.
+  const savedRowsRef = useRef<Map<string, string[]> | null>(null);
+  const getSavedRowsMap = () => {
+    if (!savedRowsRef.current) {
+      savedRowsRef.current = loadSavedRowsMap();
+    }
+    return savedRowsRef.current;
+  };
 
   const drafts = useMemo<DraftRow[]>(
     () => draftsResult?.receipts ?? EMPTY_DRAFTS,
@@ -213,18 +257,16 @@ export function ReceiptDraftsList() {
       const fxScale =
         fx?.convertedAmount != null && amount > 0 ? fx.convertedAmount / amount : 1;
       const scaleFx = (n: number) => Math.round(n * fxScale * 100) / 100;
-      const currencyMeta = boardCurrency
+      const baseCurrencyMeta = boardCurrency
         ? {
             currency: boardCurrency,
-            ...(fx
-              ? { originalAmount: fx.originalAmount, originalCurrency: fx.scannedCurrency }
-              : {}),
+            ...(fx ? { originalCurrency: fx.scannedCurrency } : {}),
           }
         : {};
 
       // Itemized expenses: one Expense per line so they show in the Expenses
       // list and the CSV/Excel export. Fall back to the receipt total when the
-      // bot found no lines.
+      // bot found no lines. Each itemized row records its OWN printed amount.
       const expenseRows =
         items.length > 0
           ? items.map((it) => ({
@@ -235,7 +277,10 @@ export function ReceiptDraftsList() {
               amount: scaleFx(it.amount),
               note: merchant,
               source: 'receipt' as const,
-              ...currencyMeta,
+              ...baseCurrencyMeta,
+              ...(boardCurrency && fx
+                ? { originalAmount: Math.round(it.amount * 100) / 100 }
+                : {}),
             }))
           : [
               {
@@ -247,28 +292,44 @@ export function ReceiptDraftsList() {
                 note: undefined,
                 tax: tax !== undefined ? scaleFx(tax) : undefined,
                 source: 'receipt' as const,
-                ...currencyMeta,
+                ...baseCurrencyMeta,
+                ...(boardCurrency && fx ? { originalAmount: fx.originalAmount } : {}),
               },
             ];
 
       // F42: write the local rows FIRST so a failed server confirm can never
-      // lose the receipt. A retry replaces this draft's earlier rows instead of
-      // duplicating them; Discard removes them.
-      const previousRows = savedRowsRef.current.get(d._id);
-      if (previousRows && previousRows.length > 0) {
-        await Promise.all(previousRows.map((id) => deleteExpense(id).catch(() => undefined)));
-        savedRowsRef.current.delete(d._id);
+      // lose the receipt. On retry, reuse existing row IDs via updateExpense
+      // (mirroring useReceiptScan's persistedRef) so we never duplicate rows or
+      // emit unauthorized tombstones on a shared board.
+      const savedRows = getSavedRowsMap();
+      const previousRows = savedRows.get(d._id) ?? [];
+      const reuseCount = Math.min(previousRows.length, expenseRows.length);
+      for (let i = 0; i < reuseCount; i++) {
+        expenseRows[i] = { ...expenseRows[i], id: previousRows[i] };
+        await updateExpense(expenseRows[i]);
       }
 
-      if (expenseRows.length === 1) {
-        await addExpense(expenseRows[0]);
-      } else if (expenseRows.length > 1) {
-        await addExpensesBulk(expenseRows);
+      const newRows = expenseRows.slice(reuseCount);
+      if (newRows.length === 1) {
+        await addExpense(newRows[0]);
+      } else if (newRows.length > 1) {
+        await addExpensesBulk(newRows);
       }
-      savedRowsRef.current.set(
+
+      const excessRows = previousRows.slice(reuseCount);
+      if (excessRows.length > 0) {
+        await Promise.all(
+          excessRows.map((id) =>
+            runSharedDelete('expenses', id, () => deleteExpense(id)).catch(() => undefined),
+          ),
+        );
+      }
+
+      savedRows.set(
         d._id,
         expenseRows.map((row) => row.id),
       );
+      persistSavedRowsMap(savedRows);
 
       // Confirm the server draft with the receipt's own (printed) values — the
       // draft row is receipt metadata, not the board-currency ledger entry.
@@ -284,7 +345,8 @@ export function ReceiptDraftsList() {
           items: items.length > 0 ? items : undefined,
         },
       });
-      savedRowsRef.current.delete(d._id);
+      savedRows.delete(d._id);
+      persistSavedRowsMap(savedRows);
 
       haptic.trigger('success');
       playSuccessChime();
@@ -303,11 +365,18 @@ export function ReceiptDraftsList() {
     setError(null);
     try {
       // If an earlier save attempt wrote local rows but the server confirm
-      // failed, discarding the draft must remove those rows too.
-      const rows = savedRowsRef.current.get(d._id);
+      // failed, discarding the draft routes cleanup through runSharedDelete so
+      // shared boards respect two-party delete consent.
+      const savedRows = getSavedRowsMap();
+      const rows = savedRows.get(d._id);
       if (rows && rows.length > 0) {
-        await Promise.all(rows.map((id) => deleteExpense(id).catch(() => undefined)));
-        savedRowsRef.current.delete(d._id);
+        await Promise.all(
+          rows.map((id) =>
+            runSharedDelete('expenses', id, () => deleteExpense(id)).catch(() => undefined),
+          ),
+        );
+        savedRows.delete(d._id);
+        persistSavedRowsMap(savedRows);
       }
       await remove({ receiptId: d._id });
       haptic.trigger('warning');

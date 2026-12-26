@@ -123,7 +123,7 @@ describe("pushAccountBoard merge semantics", () => {
     });
 
     const aliceData = {
-      "expenses:e1": { id: "e1", merchant: "Grab", amount: 120, updatedAt: 1000 },
+      "expenses:e1": { value: { id: "e1", merchant: "Grab", amount: 120 }, updatedAt: 1000 },
     };
     await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
       boardId,
@@ -131,7 +131,7 @@ describe("pushAccountBoard merge semantics", () => {
       updatedAt: 1000,
     });
     const bobData = {
-      "expenses:e2": { id: "e2", merchant: "Netflix", amount: 429, updatedAt: 2000 },
+      "expenses:e2": { value: { id: "e2", merchant: "Netflix", amount: 429 }, updatedAt: 2000 },
     };
     await asUser(bobId).mutation(api.accounts.pushAccountBoard, {
       boardId,
@@ -144,8 +144,8 @@ describe("pushAccountBoard merge semantics", () => {
     });
     const data = (board as any).data as Record<string, any>;
     expect(Object.keys(data).sort()).toEqual(["expenses:e1", "expenses:e2"]);
-    expect(data["expenses:e1"].merchant).toBe("Grab");
-    expect(data["expenses:e2"].merchant).toBe("Netflix");
+    expect(data["expenses:e1"].value.merchant).toBe("Grab");
+    expect(data["expenses:e2"].value.merchant).toBe("Netflix");
   });
 
   test("incoming record does not overwrite a newer same-key local record", async () => {
@@ -168,18 +168,18 @@ describe("pushAccountBoard merge semantics", () => {
 
     await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
       boardId,
-      data: { "expenses:e1": { id: "e1", merchant: "Grab", amount: 999, updatedAt: 9000 } },
+      data: { "expenses:e1": { value: { id: "e1", merchant: "Grab", amount: 999 }, updatedAt: 9000 } },
       updatedAt: 9000,
     });
     await asUser(bobId).mutation(api.accounts.pushAccountBoard, {
       boardId,
-      data: { "expenses:e1": { id: "e1", merchant: "Grab", amount: 100, updatedAt: 1000 } },
+      data: { "expenses:e1": { value: { id: "e1", merchant: "Grab", amount: 100 }, updatedAt: 1000 } },
       updatedAt: 1000,
     });
     const board = await asUser(aliceId).query(api.accounts.getAccountBoard, {
       boardId,
     });
-    expect(((board as any).data as any)["expenses:e1"].amount).toBe(999);
+    expect(((board as any).data as any)["expenses:e1"].value.amount).toBe(999);
   });
 });
 
@@ -731,5 +731,81 @@ describe("pushAccountBoard consent + clock guards (F1/F7)", () => {
     })) as any;
     expect(res.success).toBe(false);
     expect(res.reason).toMatch(/512 KB/);
+  });
+
+  test("allows deletes on the personal board (1 distinct member)", async () => {
+    const aliceId = await seedUser(t, "alice");
+    await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId: "personal",
+      data: { "expenses:p1": { value: { id: "p1", amount: 50 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+    const now = Date.now();
+    const res = (await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId: "personal",
+      data: { "expenses:p1": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.success).toBe(true);
+    expect(res.rejectedDeletes).toEqual([]);
+
+    const board = (await asUser(aliceId).query(api.accounts.getAccountBoard, {
+      boardId: "personal",
+    })) as any;
+    expect(board.data["expenses:p1"].deleted).toBe(true);
+    expect(board.data["expenses:p1"].value).toBeNull();
+  });
+
+  test("allows deletes on a solo 1-member custom account board", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const { boardId } = await createAccount(aliceId, "family", "Solo Fam");
+    await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:s1": { value: { id: "s1", amount: 80 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+    const now = Date.now();
+    const res = (await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:s1": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.success).toBe(true);
+    expect(res.rejectedDeletes).toEqual([]);
+
+    const board = (await asUser(aliceId).query(api.accounts.getAccountBoard, { boardId })) as any;
+    expect(board.data["expenses:s1"].deleted).toBe(true);
+    expect(board.data["expenses:s1"].value).toBeNull();
+  });
+
+  test("refuses { value: null } without deleted: true on a 2-member board", async () => {
+    const { aliceId, bobId, boardId } = await familyWithBob();
+    await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: null, updatedAt: now } },
+      updatedAt: now,
+    })) as any;
+    expect(res.success).toBe(true);
+    expect(res.rejectedDeletes).toEqual(["expenses:e1"]);
+
+    const board = (await asUser(aliceId).query(api.accounts.getAccountBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].value.amount).toBe(120);
+  });
+
+  test("rejects records missing value (value === undefined)", async () => {
+    const { aliceId, boardId } = await familyWithBob();
+    const res = (await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { updatedAt: 1000 } },
+      updatedAt: 1000,
+    })) as any;
+    expect(res.success).toBe(false);
+    expect(res.reason).toMatch(/missing value or updatedAt/);
   });
 });

@@ -9,6 +9,7 @@ import {
   StoredRecord,
   validateBoardPayload,
 } from "../boardMerge";
+import { MAX_MEMBERS } from "./types";
 import {
   retrieveAccount,
   modifyAccountCredentials,
@@ -81,7 +82,20 @@ export const pushAccountBoard = mutation({
       }
     }
 
+    if (args.data !== null && args.data !== undefined) {
+      if (typeof args.data !== "object" || Array.isArray(args.data)) {
+        return { success: false, reason: "Invalid payload: data must be an object" };
+      }
+    }
     const incomingRaw = (args.data ?? {}) as Record<string, StoredRecord>;
+    for (const [key, rec] of Object.entries(incomingRaw)) {
+      if (!rec || typeof rec !== "object" || rec.value === undefined || rec.updatedAt === undefined) {
+        return {
+          success: false,
+          reason: `Invalid record for key ${key}: missing value or updatedAt`,
+        };
+      }
+    }
     const invalid = validateBoardPayload(incomingRaw);
     if (invalid.length > 0) {
       return {
@@ -106,10 +120,18 @@ export const pushAccountBoard = mutation({
         updatedAt: Math.min(rec.updatedAt, clockCeiling),
       };
     }
-    // Two-party delete consent (F1): a push cannot tombstone a live
-    // consent-governed record; only approveItemDelete does that.
+    // Two-party delete consent (F1): only enforce on boards with >= 2 distinct
+    // members. Personal and 1-member solo boards have no second party to approve,
+    // so stripping tombstones there would break all solo deletes.
+    const memberRows = await ctx.db
+      .query("boardMembers")
+      .withIndex("by_board", (q) => q.eq("boardId", targetBoardId))
+      .take(MAX_MEMBERS + 42);
+    const isSharedBoard = new Set(memberRows.map((r) => r.userId)).size >= 2;
     const existingData = board.data as Record<string, StoredRecord> | null;
-    const { allowed, rejected } = stripUnauthorizedDeletes(existingData, incoming);
+    const { allowed, rejected } = isSharedBoard
+      ? stripUnauthorizedDeletes(existingData, incoming)
+      : { allowed: incoming, rejected: [] as string[] };
     const { merged, changed } = mergeRecords(existingData, allowed);
     const newUpdatedAt = changed
       ? Math.max(board.updatedAt, effectiveUpdatedAt + 1)

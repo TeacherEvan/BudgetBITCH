@@ -111,6 +111,11 @@ export function useAccountSync(): UseAccountSync {
   // back) doesn't re-apply an already-applied board and clobber local edits.
   const lastAppliedAt = useRef<number>(0);
   const applyingRemote = useRef<boolean>(false);
+  const pendingPullRef = useRef<{
+    boardId: string;
+    updatedAt: number;
+    data: Record<string, { value: unknown; updatedAt: number }>;
+  } | null>(null);
   // Latest boardId in a ref so the push path always reads the current value
   // (avoids stale closures when the edit listener fires before a re-render).
   const boardIdRef = useRef<string | null>(null);
@@ -261,7 +266,9 @@ export function useAccountSync(): UseAccountSync {
           | undefined;
         // Suppress redundant self-echo pull: if server advanced updatedAt to args.updatedAt + 1
         // without newer remote changes, update lastAppliedAt to server's new updatedAt.
-        lastAppliedAt.current = Math.max(updatedAt, res?.updatedAt ?? updatedAt);
+        if (boardIdRef.current === bid) {
+          lastAppliedAt.current = Math.max(updatedAt, res?.updatedAt ?? updatedAt);
+        }
         setLastError(null);
       } catch (e) {
         setLastError(e instanceof Error ? e.message : "Push failed");
@@ -316,6 +323,7 @@ export function useAccountSync(): UseAccountSync {
         }
         pendingRef.current = false;
         lastAppliedAt.current = 0;
+        pendingPullRef.current = null;
         // Drop the old board immediately: while resolveActiveBoard awaits IDB,
         // an edit in the newly active account could otherwise debounce-push
         // the new account's data to the previous account's boardId.
@@ -351,11 +359,6 @@ export function useAccountSync(): UseAccountSync {
   // Pull: apply a newer remote board into local storage.
   // F12b: a snapshot arriving during an apply is queued and drained after it
   // (same trailing re-check as the couple board) instead of being dropped.
-  const pendingPullRef = useRef<{
-    boardId: string;
-    updatedAt: number;
-    data: Record<string, { value: unknown; updatedAt: number }>;
-  } | null>(null);
   useEffect(() => {
     if (!boardId || getBoard === undefined) return;
     if (getBoard === null) return; // no remote board yet
@@ -374,7 +377,6 @@ export function useAccountSync(): UseAccountSync {
     };
     if (applyingRemote.current) return;
 
-    const bid = boardId;
     (async () => {
       applyingRemote.current = true;
       try {
@@ -382,8 +384,9 @@ export function useAccountSync(): UseAccountSync {
         while (pendingPullRef.current) {
           const next = pendingPullRef.current;
           pendingPullRef.current = null;
-          // An account switch mid-drain must not apply the old board's data.
-          if (boardIdRef.current !== bid) break;
+          // An account switch mid-drain must skip the old board's snapshot
+          // without discarding a newer snapshot already queued for the new board.
+          if (next.boardId !== boardIdRef.current) continue;
           if (next.updatedAt <= lastAppliedAt.current) continue;
 
           // Honor "Reset all data": never re-inject a shared account board the
@@ -396,12 +399,16 @@ export function useAccountSync(): UseAccountSync {
           );
           if (resetAt > 0 && next.updatedAt <= resetAt) {
             console.log("[AccountSync] Skipping board pull: board predates last reset.");
-            lastAppliedAt.current = next.updatedAt;
+            if (boardIdRef.current === next.boardId) {
+              lastAppliedAt.current = next.updatedAt;
+            }
             continue;
           }
 
           await applyRemoteBoard(next.data);
-          lastAppliedAt.current = next.updatedAt;
+          if (boardIdRef.current === next.boardId) {
+            lastAppliedAt.current = next.updatedAt;
+          }
           setLastError(null);
         }
       } catch (e) {

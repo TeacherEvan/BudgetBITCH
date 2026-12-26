@@ -1,6 +1,7 @@
 import { describe, it, expect } from "vitest";
 import {
   mergeRecords,
+  stripUnauthorizedDeletes,
   validateBoardPayload,
   TOMBSTONE_TTL_MS,
   type StoredRecord,
@@ -107,5 +108,44 @@ describe("mergeRecords (LWW + 30-day tombstone compaction)", () => {
     const { merged, changed } = mergeRecords(existing, incoming, NOW);
     expect(changed).toBe(false);
     expect(merged["expenses:1"].value).toEqual(existing["expenses:1"].value);
+  });
+
+  it("rejects missing value in validateBoardPayload", () => {
+    const bad = validateBoardPayload({
+      "expenses:missing": { updatedAt: NOW } as StoredRecord,
+    });
+    expect(bad).toContain("expenses:missing");
+  });
+
+  it("treats value: null without deleted: true as a deletion in stripUnauthorizedDeletes", () => {
+    const liveExisting: Record<string, StoredRecord> = {
+      "expenses:e1": { value: { amount: 100 }, updatedAt: NOW - 1000 },
+    };
+    const resLive = stripUnauthorizedDeletes(liveExisting, {
+      "expenses:e1": { value: null, updatedAt: NOW },
+    });
+    expect(resLive.rejected).toEqual(["expenses:e1"]);
+    expect(resLive.allowed).toEqual({});
+
+    const nullExisting: Record<string, StoredRecord> = {
+      "expenses:e1": { value: null, updatedAt: NOW - 1000 },
+    };
+    const resNull = stripUnauthorizedDeletes(nullExisting, {
+      "expenses:e1": { value: null, updatedAt: NOW },
+    });
+    expect(resNull.rejected).toEqual([]);
+    expect(resNull.allowed["expenses:e1"]).toBeDefined();
+  });
+
+  it("evicts expired { value: null } tombstones without deleted: true", () => {
+    const expiredTs = NOW - TOMBSTONE_TTL_MS - 1000;
+    const { merged, changed } = mergeRecords(
+      { "expenses:null-old": { value: null, updatedAt: expiredTs } },
+      { "expenses:null-incoming": { value: null, updatedAt: expiredTs } },
+      NOW,
+    );
+    expect(changed).toBe(true);
+    expect(merged["expenses:null-old"]).toBeUndefined();
+    expect(merged["expenses:null-incoming"]).toBeUndefined();
   });
 });

@@ -41,6 +41,12 @@ const serializeGate = vi.hoisted(() => ({
   release: null as (() => void) | null,
 }));
 
+const applyGate = vi.hoisted(() => ({
+  armed: false,
+  started: false,
+  release: null as (() => void) | null,
+}));
+
 vi.mock('@/lib/db/local-db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/db/local-db')>();
   return {
@@ -54,6 +60,18 @@ vi.mock('@/lib/db/local-db', async (importOriginal) => {
         });
       }
       return actual.serializeBoardForSync();
+    },
+    applyRemoteBoard: async (
+      map: Parameters<typeof actual.applyRemoteBoard>[0],
+    ) => {
+      if (applyGate.armed) {
+        applyGate.armed = false;
+        applyGate.started = true;
+        await new Promise<void>((resolve) => {
+          applyGate.release = resolve;
+        });
+      }
+      return actual.applyRemoteBoard(map);
     },
   };
 });
@@ -69,6 +87,14 @@ vi.mock('convex/react', () => ({
     if (args === 'skip') return undefined;
     if (args && typeof args === 'object' && Object.keys(args).length === 0) {
       return myAccountsResult;
+    }
+    const boardId =
+      args && typeof args === 'object' && 'boardId' in args
+        ? String((args as { boardId?: unknown }).boardId ?? '')
+        : '';
+    const byBoard = queryResults.boardsById as Record<string, unknown> | undefined;
+    if (byBoard && boardId in byBoard) {
+      return byBoard[boardId] ?? null;
     }
     return queryResults.getBoard ?? null;
   },
@@ -149,6 +175,9 @@ beforeEach(async () => {
   serializeGate.armed = false;
   serializeGate.started = false;
   serializeGate.release = null;
+  applyGate.armed = false;
+  applyGate.started = false;
+  applyGate.release = null;
   await clearAllData();
   localStorage.clear();
   // Seed the active account as a shared account with a boardId.
@@ -461,5 +490,91 @@ describe('useAccountSync', () => {
     expect(pushBoard).not.toHaveBeenCalledWith(
       expect.objectContaining({ boardId: 'board_family' }),
     );
+  });
+
+  it('guards regression (F12b): switch while applyRemoteBoard is in flight applies the new board and does not poison lastAppliedAt', async () => {
+    const boardATs = 5_000_000;
+    const boardBTs1 = 1_000_000;
+    const boardBTs2 = 2_000_000;
+
+    queryResults = {
+      boardsById: {
+        board_family: {
+          boardId: 'board_family',
+          updatedAt: boardATs,
+          data: {
+            'expenses:exp-a': {
+              value: { ...makeExpense('exp-a', 111) },
+              updatedAt: boardATs,
+            },
+          },
+        } as FixtureBoard,
+        board_another: {
+          boardId: 'board_another',
+          updatedAt: boardBTs1,
+          data: {
+            'expenses:exp-b': {
+              value: { ...makeExpense('exp-b', 777) },
+              updatedAt: boardBTs1,
+            },
+          },
+        } as FixtureBoard,
+      },
+    };
+
+    applyGate.armed = true;
+    const result = render(<HookProbe />);
+    await waitFor(() => expect(applyGate.started).toBe(true), { timeout: 4000 });
+
+    // Switch to board_another while board_family's applyRemoteBoard is still paused.
+    await act(async () => {
+      await saveLocalAccount({
+        accountId: 'another_account',
+        umbrella: 'family',
+        name: 'Another Family',
+        boardId: 'board_another',
+        inviteCode: null,
+        role: 'owner',
+        hasLocalData: true,
+      });
+      await setCurrentAccountId('another_account');
+      window.dispatchEvent(new CustomEvent(BOARD_CHANGED_EVENT, { detail: { source: 'switch' } }));
+    });
+    await waitForBoard(result, 'board_another');
+
+    // Release board_family's paused apply — it must NOT overwrite board_another's lastAppliedAt.
+    await act(async () => {
+      applyGate.release?.();
+    });
+
+    await waitFor(async () => {
+      const local = await getExpenses();
+      expect(local.find((e) => e.id === 'exp-b')?.amount).toBe(777);
+    }, { timeout: 4000 });
+
+    // A follow-up board_another update still BELOW boardATs (2M < 5M) must apply.
+    await act(async () => {
+      queryResults = {
+        boardsById: {
+          ...(queryResults.boardsById as Record<string, unknown>),
+          board_another: {
+            boardId: 'board_another',
+            updatedAt: boardBTs2,
+            data: {
+              'expenses:exp-b': {
+                value: { ...makeExpense('exp-b', 888) },
+                updatedAt: boardBTs2,
+              },
+            },
+          } as FixtureBoard,
+        },
+      };
+      result.rerender(<HookProbe />);
+    });
+
+    await waitFor(async () => {
+      const local = await getExpenses();
+      expect(local.find((e) => e.id === 'exp-b')?.amount).toBe(888);
+    }, { timeout: 4000 });
   });
 });

@@ -86,9 +86,21 @@ export function rollupCategoryActuals(
 
   for (const expense of expenses) {
     if (hasTrustworthyLineItems(expense)) {
-      for (const lineItem of expense.lineItems ?? []) {
+      const items = expense.lineItems ?? [];
+      let itemsSum = 0;
+      for (const lineItem of items) {
         const category = lineItem.category ?? expense.category;
-        actuals[category] = (actuals[category] ?? 0) + (Number(lineItem.amount) || 0);
+        const lineAmount = Number(lineItem.amount) || 0;
+        actuals[category] = (actuals[category] ?? 0) + lineAmount;
+        itemsSum += lineAmount;
+      }
+      const tolerance = Math.max(0.02, Math.abs(expense.amount) * 0.01);
+      if (Math.abs(itemsSum - expense.amount) > tolerance) {
+        // Passed via the tax-inclusive branch (itemsSum + tax ≈ expense.amount).
+        // Attribute the remainder to the parent expense category so
+        // sum(actuals) === expense.amount and tax is never dropped.
+        actuals[expense.category] =
+          (actuals[expense.category] ?? 0) + (expense.amount - itemsSum);
       }
     } else {
       const category = expense.category;

@@ -1,6 +1,7 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { setActiveGuard } from '@/components/shared-board/shared-delete-guard-provider';
 
 // Capture the callbacks so tests can drive confirm/delete, audio, and haptics.
 const refs = vi.hoisted(() => ({
@@ -14,6 +15,7 @@ const hoisted = vi.hoisted(() => ({
   deleteFn: vi.fn(async () => ({ success: true })),
   addExpense: vi.fn(async () => {}),
   addExpensesBulk: vi.fn(async () => {}),
+  updateExpense: vi.fn(async () => {}),
   deleteExpense: vi.fn(async () => {}),
   boardCurrency: null as string | null,
   generateIdSeq: 0,
@@ -57,6 +59,7 @@ vi.mock('@/lib/audio/sound-fx', () => ({
 vi.mock('@/lib/db/stores/expenses-store', () => ({
   addExpense: hoisted.addExpense,
   addExpensesBulk: hoisted.addExpensesBulk,
+  updateExpense: hoisted.updateExpense,
   deleteExpense: hoisted.deleteExpense,
 }));
 
@@ -75,6 +78,7 @@ const {
   deleteFn,
   addExpense,
   addExpensesBulk,
+  updateExpense,
   deleteExpense,
   hapticTrigger,
   playPaperTearSound,
@@ -107,6 +111,7 @@ beforeEach(() => {
   hoisted.deleteFn.mockClear();
   hoisted.addExpense.mockClear();
   hoisted.addExpensesBulk.mockClear();
+  hoisted.updateExpense.mockClear();
   hoisted.deleteExpense.mockClear();
   hoisted.boardCurrency = null;
   hoisted.generateIdSeq = 0;
@@ -114,6 +119,13 @@ beforeEach(() => {
   hoisted.playPaperTearSound.mockClear();
   hoisted.playSuccessChime.mockClear();
   hoisted.queryResult = undefined;
+  localStorage.clear();
+  setActiveGuard(null);
+});
+
+afterEach(() => {
+  setActiveGuard(null);
+  localStorage.clear();
 });
 
 describe('ReceiptDraftsList', () => {
@@ -317,9 +329,9 @@ describe('ReceiptDraftsList', () => {
     expect(playSuccessChime).not.toHaveBeenCalled();
   });
 
-  // F42 retry: a second Save for the same draft replaces its earlier rows
-  // instead of duplicating them.
-  it('replaces its earlier rows on retry after a failed confirm', async () => {
+  // F42 retry: a second Save for the same draft reuses the earlier row IDs via
+  // updateExpense instead of deleting/recreating or duplicating them.
+  it('reuses its earlier row IDs via updateExpense on retry after a failed confirm', async () => {
     hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
     hoisted.queryResult = { receipts: [draft], nextCursor: null };
     render(<ReceiptDraftsList />);
@@ -330,17 +342,18 @@ describe('ReceiptDraftsList', () => {
     fireEvent.click(screen.getByText('Save expense'));
     await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
 
-    // First attempt wrote ids 1 and 2; the retry deleted them before writing 3 and 4.
-    expect(deleteExpense).toHaveBeenCalledWith('test-expense-id-1');
-    expect(deleteExpense).toHaveBeenCalledWith('test-expense-id-2');
-    expect(addExpensesBulk).toHaveBeenCalledTimes(2);
-    const retryCalls = hoisted.addExpensesBulk.mock.calls as unknown as Array<Array<unknown>>;
-    const retryRows = retryCalls[1]?.[0] as Array<{ id: string }>;
-    expect(retryRows.map((r) => r.id)).toEqual(['test-expense-id-3', 'test-expense-id-4']);
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(updateExpense).toHaveBeenCalledTimes(2);
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<Array<{ id: string }>>;
+    expect(updateCalls.map((c) => c[0].id)).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
   });
 
   // F31: the bot draft's printed currency is converted to the board currency,
-  // with the printed total preserved on the row.
+  // with each line item recording its OWN printed amount.
   it('converts a foreign-currency bot draft to the board currency on save', async () => {
     hoisted.boardCurrency = 'USD';
     const euroDraft = { ...draft, currency: 'EUR' };
@@ -356,16 +369,68 @@ describe('ReceiptDraftsList', () => {
     expect(rows[0]).toMatchObject({
       amount: 21.7,
       currency: 'USD',
-      originalAmount: 30,
+      originalAmount: 20,
       originalCurrency: 'EUR',
     });
-    expect(rows[1]).toMatchObject({ amount: 10.85 });
+    expect(rows[1]).toMatchObject({
+      amount: 10.85,
+      currency: 'USD',
+      originalAmount: 10,
+      originalCurrency: 'EUR',
+    });
     // The server draft keeps its printed values + currency.
     expect(confirmFn).toHaveBeenCalledWith(
       expect.objectContaining({
         overrides: expect.objectContaining({ amount: 30, currency: 'EUR' }),
       }),
     );
+  });
+
+  it('on a shared board, retry reuses existing IDs across remount and discard routes through requestDelete', async () => {
+    const requestDelete = vi.fn(async () => {});
+    setActiveGuard({
+      isShared: true,
+      loaded: true,
+      requestDelete,
+      approve: vi.fn(async () => {}),
+      reject: vi.fn(async () => {}),
+      pendingForMe: [],
+      pendingByMe: [],
+    });
+
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    const { unmount } = render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+
+    // Simulate reload/remount — saved row IDs must persist and be reused.
+    unmount();
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm still down'));
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm still down')).toBeInTheDocument());
+
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(requestDelete).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(updateExpense).toHaveBeenCalledTimes(2);
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<Array<{ id: string }>>;
+    expect(updateCalls.map((c) => c[0].id)).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+
+    // Discarding after failed confirm on a shared board must request partner approval.
+    fireEvent.click(screen.getByText('Discard'));
+    await waitFor(() => expect(deleteFn).toHaveBeenCalledTimes(1));
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(requestDelete).toHaveBeenCalledTimes(2);
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-1');
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-2');
   });
 
   it('blocks synchronous double-clicks via inFlightIdsRef', async () => {
