@@ -50,6 +50,11 @@ export async function deleteExpense(id: string): Promise<void> {
   logUserAction(`Delete expense ${id}`);
 }
 
+export async function getExpense(id: string): Promise<ExpenseEntry | undefined> {
+  const db = await getDB();
+  return db.get('expenses', id);
+}
+
 export async function getExpenses(): Promise<ExpenseEntry[]> {
   const db = await getDB();
   return db.getAll('expenses');

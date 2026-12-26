@@ -4,6 +4,7 @@ import { v, ConvexError } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { assertUserCanAccessAccount } from "../accounts/helpers";
 import { scrape as scrapeEngine } from "../lib/receipt/engine";
+import { parseDate } from "../lib/receipt/currency";
 import { applyAnswers, generateQuestions } from "../lib/receipt/questions";
 import type { FieldCandidate, FieldName, OcrPayload } from "../lib/receipt/types";
 import { normalizeCategory, validateAmount, validateDate, validateMerchant } from "./constants";
@@ -202,8 +203,60 @@ const ANSWER_FIELDS: ReadonlySet<string> = new Set([
   "tax",
 ]);
 
+const ANSWER_CURRENCY_CODES =
+  "THB|JPY|CNY|HKD|TWD|KRW|SGD|MYR|IDR|PHP|VND|INR|BDT|PKR|LKR|NZD|AUD|EUR|GBP|CHF|NOK|SEK|DKK|PLN|CZK|HUF|RUB|TRY|UAH|USD|CAD|MXN|BRL|ARS|CLP|COP|PEN|AED|SAR|ILS|ZAR|EGP|NGN|KES|MAD";
+const LEADING_CURRENCY_RE = new RegExp(
+  `^(?:(?:US|CA|AU|NZ|SG|HK|MX|NT|R|A|C|S)\\$|[\\p{Sc}]|(?:${ANSWER_CURRENCY_CODES})|RM|Rp|kr|Fr|zł|R)(?=\\s|[\\d.]|[\\p{Sc}]|$)`,
+  "iu",
+);
+const TRAILING_CURRENCY_RE = new RegExp(
+  `(?:\\s*(?:(?:US|CA|AU|NZ|SG|HK|MX|NT|R|A|C|S)\\$|[\\p{Sc}])|\\s*(?:${ANSWER_CURRENCY_CODES})|\\s+(?:RM|Rp|kr|Fr|zł|R))$`,
+  "iu",
+);
+const DATE_CANDIDATE_RE =
+  /^\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{1,2}[-\s/]+[A-Za-z]{3}[-\s/]+\d{4}$/;
+
+/**
+ * Parse a user-entered total/tax answer from a plain text input.
+ * Strips surrounding currency symbols/codes and thousands separators while
+ * returning `null` for blank, negative, or non-numeric strings so callers
+ * omit them instead of overwriting extracted draft values with 0.
+ */
+function parseAnswerAmount(raw: string): number | null {
+  let s = raw.trim();
+  if (!s) return null;
+
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(LEADING_CURRENCY_RE, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(TRAILING_CURRENCY_RE, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  if (!s) return null;
+
+  let normalized: string | null = null;
+  if (/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$|^\.\d+$/.test(s)) {
+    normalized = s.replace(/,/g, "");
+  } else if (/^\d{1,3}(?:\s\d{3})+(?:\.\d+)?$/.test(s)) {
+    normalized = s.replace(/\s+/g, "");
+  } else if (/^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(s)) {
+    normalized = s.replace(/\./g, "").replace(",", ".");
+  } else if (/^\d+,\d{1,2}$/.test(s)) {
+    normalized = s.replace(",", ".");
+  }
+
+  if (normalized === null) return null;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
 /** F25: coerce a client `answers` payload to known field names + validated scalars. */
-function validateAnswers(raw: unknown): Record<string, string> {
+function validateAnswers(raw: unknown, currencyHint?: string): Record<string, string> {
   if (!isPlainObject(raw)) {
     throw new ConvexError("answers must be an object of field: value pairs");
   }
@@ -211,6 +264,10 @@ function validateAnswers(raw: unknown): Record<string, string> {
   if (entries.length > 20) {
     throw new ConvexError("answers payload has too many fields");
   }
+  const effectiveCurrency =
+    typeof raw.currency === "string" && raw.currency.trim()
+      ? raw.currency.trim().toUpperCase().slice(0, 8)
+      : currencyHint?.trim().toUpperCase() || "USD";
   const clean: Record<string, string> = {};
   for (const [key, value] of entries) {
     if (!ANSWER_FIELDS.has(key)) continue;
@@ -225,12 +282,26 @@ function validateAnswers(raw: unknown): Record<string, string> {
       throw new ConvexError(`Invalid value for answer ${key}`);
     }
     if (key === "total" || key === "tax") {
-      clean[key] = String(validateAmount(rawStr));
+      const parsed = parseAnswerAmount(rawStr);
+      if (parsed !== null) {
+        clean[key] = String(parsed);
+      }
     } else if (key === "category") {
       clean[key] = normalizeCategory(rawStr);
     } else if (key === "date") {
-      const validDate = validateDate(rawStr);
-      if (validDate !== null) clean[key] = validDate;
+      const trimmed = rawStr.trim();
+      if (!trimmed) continue;
+      let validDate = validateDate(trimmed);
+      if (validDate === null && DATE_CANDIDATE_RE.test(trimmed)) {
+        const normalized = parseDate(trimmed, effectiveCurrency);
+        if (normalized !== null) {
+          validDate = validateDate(normalized);
+        }
+      }
+      if (validDate === null) {
+        throw new ConvexError(`Invalid date for answer: ${trimmed}`);
+      }
+      clean[key] = validDate;
     } else if (key === "currency") {
       const trimmed = rawStr.trim().slice(0, 8);
       if (trimmed) clean[key] = trimmed;
@@ -261,7 +332,7 @@ export const answer = mutation({
     // F25: `answers` arrives as v.any(). Only the known FieldName keys with
     // short scalar values may be folded into a receipt — no objects, arrays,
     // unbounded strings or non-finite numbers.
-    const cleanAnswers = validateAnswers(args.answers);
+    const cleanAnswers = validateAnswers(args.answers, draft.currency);
     const folded = applyAnswers(currentFields, currentConfidence, cleanAnswers);
     const questions = generateQuestions(folded.updatedFields, folded.updatedConfidence);
     const columns = columnsFromFields(folded.updatedFields, draft);
@@ -457,7 +528,11 @@ export const syncOfflineDraft = mutation({
 
       if (args.answers !== undefined) {
         const { fields: storedFields, confidence: storedConfidence } = fieldsFromReceipt(existing);
-        const folded = applyAnswers(storedFields, storedConfidence, validateAnswers(args.answers));
+        const folded = applyAnswers(
+          storedFields,
+          storedConfidence,
+          validateAnswers(args.answers, existing.currency),
+        );
         Object.assign(patch, columnsFromFields(folded.updatedFields, existing), {
           confidence: folded.updatedConfidence,
           questionsAsked: generateQuestions(folded.updatedFields, folded.updatedConfidence),
@@ -506,7 +581,15 @@ export const syncOfflineDraft = mutation({
     let confidence = result.confidence;
 
     if (args.answers !== undefined) {
-      const folded = applyAnswers(fields, confidence, validateAnswers(args.answers));
+      const engineCurrency =
+        typeof result.fields.currency?.value === "string"
+          ? result.fields.currency.value
+          : undefined;
+      const folded = applyAnswers(
+        fields,
+        confidence,
+        validateAnswers(args.answers, engineCurrency),
+      );
       fields = folded.updatedFields;
       confidence = folded.updatedConfidence;
     }

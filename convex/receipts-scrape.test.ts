@@ -444,9 +444,18 @@ describe('answer/confirm payload validation (F25)', () => {
     expect(row.corrections.items).toEqual(row.items);
   });
 
-  test('answer validates amount, tax, category, date, and currency values', async () => {
+  test('answer validates category/currency, omits negative amounts, and throws on invalid dates', async () => {
     const { authedT, draftId } = await draftFor();
     await authedT.run(async (ctx: any) => ctx.db.patch(draftId, { date: '2026-01-10' }));
+
+    await expect(
+      authedT.mutation(api.receipts.answer, {
+        draftId,
+        answers: {
+          date: 'not-a-date',
+        },
+      }),
+    ).rejects.toThrow(/Invalid date/i);
 
     await authedT.mutation(api.receipts.answer, {
       draftId,
@@ -454,22 +463,138 @@ describe('answer/confirm payload validation (F25)', () => {
         total: '-999',
         tax: '-5',
         category: 'bogus',
-        date: 'not-a-date',
         currency: '  USDEXTRA123  ',
       },
     });
     const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
-    expect(row.amount).toBe(0);
-    expect(row.tax).toBe(0);
+    expect(row.amount).toBe(10); // negative omitted, preserves existing draft amount
+    expect(row.tax).toBeUndefined();
     expect(row.category).toBe('other');
     expect(row.date).toBe('2026-01-10');
     expect(row.currency).toBe('USDEXTRA');
   });
 
-  test('syncOfflineDraft validates answers (amounts, category, date, currency)', async () => {
+  test('answer parses currency-formatted and thousands-separated totals/tax', async () => {
+    const { authedT, draftId } = await draftFor();
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { total: '$45.20', tax: 'R 5.10' },
+    });
+    let row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.amount).toBe(45.2);
+    expect(row.tax).toBe(5.1);
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { total: '฿150', tax: '1,250.50' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.amount).toBe(150);
+    expect(row.tax).toBe(1250.5);
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { total: '$0.00' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.amount).toBe(0);
+  });
+
+  test('answer omits blank, non-numeric, and negative totals/tax without overwriting extracted values', async () => {
+    const { authedT, draftId } = await draftFor();
+    await authedT.run(async (ctx: any) =>
+      ctx.db.patch(draftId, { amount: 53.98, tax: 7.03, date: '2026-01-15' }),
+    );
+
+    for (const bad of ['', '   ', 'abc', '$', 'Random 10', '-5', '-$10']) {
+      await authedT.mutation(api.receipts.answer, {
+        draftId,
+        answers: { total: bad, tax: bad, date: '   ' },
+      });
+      const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+      expect(row.amount).toBe(53.98);
+      expect(row.tax).toBe(7.03);
+      expect(row.date).toBe('2026-01-15');
+    }
+  });
+
+  test('answer trims ISO dates, normalizes slash/dash dates, and throws ConvexError on invalid dates', async () => {
+    const { authedT, draftId } = await draftFor();
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: ' 2026-08-01 ' },
+    });
+    let row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-08-01');
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: '25/08/2026' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-08-25');
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: '2026/08/01' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-08-01');
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: '01/08/2026', currency: 'ZAR' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-08-01');
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: '01/08/2026', currency: 'USD' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-01-08');
+
+    await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { date: '01-Aug-2026' },
+    });
+    row = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.date).toBe('2026-08-01');
+
+    for (const badDate of ['not-a-date', '99/99/9999', '31/02/2026', '2099-01-01', 'foo 2026-01-15']) {
+      await expect(
+        authedT.mutation(api.receipts.answer, {
+          draftId,
+          answers: { date: badDate },
+        }),
+      ).rejects.toThrow(/Invalid date/i);
+    }
+  });
+
+  test('syncOfflineDraft validates answers (omits negative amounts, rejects invalid dates)', async () => {
     const t = convexTest(schema, modules);
     const userId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'SyncVal' }));
     const authedT = t.withIdentity({ subject: userId });
+
+    await expect(
+      authedT.mutation(api.receipts.syncOfflineDraft, {
+        clientDraftId: 'sync-val-bad-date',
+        payload: {
+          lines: [{ text: 'SHOP 10.00', conf: 90, y: 10, words: [] }],
+          width: 300,
+          height: 400,
+          lang: 'eng',
+          engine: 'tesseract.js@6',
+          capturedAt: Date.now(),
+        },
+        answers: {
+          date: '99/99/9999',
+        },
+      }),
+    ).rejects.toThrow(/Invalid date/i);
 
     const res = await authedT.mutation(api.receipts.syncOfflineDraft, {
       clientDraftId: 'sync-val-1',
@@ -485,13 +610,12 @@ describe('answer/confirm payload validation (F25)', () => {
         total: '-42',
         tax: '-3',
         category: 'not-real',
-        date: '99/99/9999',
         currency: '  THB123456789  ',
       },
     });
     const row: any = await authedT.run(async (ctx: any) => ctx.db.get(res.receiptId));
-    expect(row.amount).toBe(0);
-    expect(row.tax).toBe(0);
+    expect(row.amount).toBe(10); // negative omitted, preserves engine amount
+    expect(row.tax).toBeUndefined();
     expect(row.category).toBe('other');
     expect(row.date).toBeUndefined();
     expect(row.currency).toBe('THB12345');

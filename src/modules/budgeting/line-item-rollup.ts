@@ -95,10 +95,17 @@ export function rollupCategoryActuals(
         itemsSum += lineAmount;
       }
       const tolerance = Math.max(0.02, Math.abs(expense.amount) * 0.01);
-      if (Math.abs(itemsSum - expense.amount) > tolerance) {
-        // Passed via the tax-inclusive branch (itemsSum + tax ≈ expense.amount).
-        // Attribute the remainder to the parent expense category so
-        // sum(actuals) === expense.amount and tax is never dropped.
+      const tax =
+        typeof expense.tax === 'number' && Number.isFinite(expense.tax) ? expense.tax : 0;
+      const shouldAttributeRemainder =
+        Math.abs(itemsSum - expense.amount) > tolerance ||
+        (tax > 0 &&
+          Math.abs(itemsSum + tax - expense.amount) < Math.abs(itemsSum - expense.amount));
+      if (shouldAttributeRemainder) {
+        // Attribute the tax/remainder to the parent expense category so
+        // sum(actuals) === expense.amount, including mixed tax-exempt receipts
+        // where 0 < tax <= tolerance, without double-counting VAT-inclusive
+        // receipts where itemsSum === expense.amount.
         actuals[expense.category] =
           (actuals[expense.category] ?? 0) + (expense.amount - itemsSum);
       }

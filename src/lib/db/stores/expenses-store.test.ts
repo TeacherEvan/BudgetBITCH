@@ -1,6 +1,6 @@
 import { toISODate } from '@/lib/utils/date';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
-import { addExpense, repeatExpense } from './expenses-store';
+import { addExpense, getExpense, repeatExpense } from './expenses-store';
 import type { ExpenseEntry } from '@/lib/types/budget';
 
 // In-memory stand-in for the IndexedDB `expenses` store.
@@ -120,5 +120,24 @@ describe('addExpense entryDate stamping', () => {
     await addExpense({ ...base, id: 'stamp-2', entryDate: '2026-08-03' });
 
     expect(store.get('stamp-2')!.entryDate).toBe('2026-08-03');
+  });
+});
+
+describe('getExpense', () => {
+  it('returns the stored expense with entryDate and createdByName, or undefined when missing', async () => {
+    const entry: ExpenseEntry = {
+      id: 'lookup-1',
+      date: '2026-08-01',
+      entryDate: '2026-07-19',
+      createdByName: 'Alice',
+      category: 'food',
+      merchant: 'Checkers',
+      amount: 42.5,
+      source: 'receipt',
+    };
+    store.set(entry.id, entry);
+
+    expect(await getExpense('lookup-1')).toEqual(entry);
+    expect(await getExpense('missing-id')).toBeUndefined();
   });
 });

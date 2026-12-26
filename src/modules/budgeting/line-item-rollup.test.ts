@@ -156,6 +156,46 @@ describe('rollupCategoryActuals', () => {
     const total = Object.values(actuals).reduce((sum, v) => sum + v, 0);
     expect(total).toBe(115);
   });
+
+  it('attributes small tax within the 1% tolerance on mixed tax-exempt receipts', () => {
+    const actuals = rollupCategoryActuals([
+      makeExpense({
+        id: 'tax-small',
+        category: 'food',
+        amount: 100.5,
+        tax: 0.5,
+        lineItems: [
+          item('Tax-exempt groceries', 95, 'food'),
+          item('Taxed household item', 5, 'other'),
+        ],
+      }),
+    ]);
+
+    expect(actuals.food).toBe(95.5);
+    expect(actuals.other).toBe(5);
+    const total = Object.values(actuals).reduce((sum, v) => sum + v, 0);
+    expect(total).toBe(100.5);
+  });
+
+  it('does not double-count tax on VAT-inclusive receipts where itemsSum equals amount', () => {
+    const actuals = rollupCategoryActuals([
+      makeExpense({
+        id: 'vat-incl',
+        category: 'food',
+        amount: 100,
+        tax: 13.04,
+        lineItems: [
+          item('Groceries', 60, 'food'),
+          item('Game', 40, 'entertainment'),
+        ],
+      }),
+    ]);
+
+    expect(actuals.food).toBe(60);
+    expect(actuals.entertainment).toBe(40);
+    const total = Object.values(actuals).reduce((sum, v) => sum + v, 0);
+    expect(total).toBe(100);
+  });
 });
 
 describe('hasTrustworthyLineItems', () => {
