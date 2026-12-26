@@ -1,8 +1,9 @@
 'use client';
 
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useId, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useHaptic } from '@/hooks/use-haptic';
+import { useDialogFocus } from '@/hooks/use-dialog-focus';
 import type { Question } from '../../../convex/lib/receipt/types';
 
 export type ReceiptVerifySheetProps = {
@@ -80,11 +81,22 @@ export function ReceiptVerifySheet({
     onCancel();
   };
 
+  const headingId = useId();
+  const dialogRef = useRef<HTMLDivElement | null>(null);
+  useDialogFocus({
+    isOpen: showSheet,
+    dialogRef,
+    onEscape: handleCancelOrSkip,
+    focusResetKey: currentQ ? `${currentQ.field}:${currentQ.kind}` : '',
+  });
+
   return (
     <AnimatePresence>
       {showSheet && currentQ && (
         <motion.div
           key="receipt-verify-sheet"
+          ref={dialogRef}
+          tabIndex={-1}
           initial={{ y: '100%', opacity: 0 }}
           animate={{ y: 0, opacity: 1 }}
           exit={{ y: '100%', opacity: 0 }}
@@ -93,9 +105,10 @@ export function ReceiptVerifySheet({
             stiffness: 380,
             damping: 30,
           }}
-          className="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl bg-[var(--surface-layer-2)] border-t border-[var(--gold-border-soft)] p-6 text-[var(--text-1)] shadow-[var(--specular-top-elevated),var(--shadow-card)] backdrop-blur-md"
+          className="fixed inset-x-0 bottom-0 z-50 rounded-t-2xl bg-[var(--surface-layer-2)] border-t border-[var(--gold-border-soft)] p-6 text-[var(--text-1)] shadow-[var(--specular-top-elevated),var(--shadow-card)] backdrop-blur-md outline-none"
           role="dialog"
           aria-modal="true"
+          aria-labelledby={headingId}
         >
           {/* Drag Handle */}
           <div className="mx-auto mb-4 h-1.5 w-12 rounded-full bg-white/20" />
@@ -121,13 +134,44 @@ export function ReceiptVerifySheet({
             </div>
           )}
 
-          <h2 className="mb-2 text-lg font-bold">{currentQ.prompt}</h2>
+          <h2 id={headingId} className="mb-2 text-lg font-bold">{currentQ.prompt}</h2>
+
+          {currentQ.kind === 'choice' && (
+            <div className="mt-4 space-y-2.5">
+              {currentQ.options.map((opt, idx) => (
+                <button
+                  key={`${opt.value}-${idx}`}
+                  type="button"
+                  disabled={submitting}
+                  className="w-full min-h-[48px] rounded-xl bg-[var(--surface-layer-3)] border border-[var(--border-neutral)] hover:border-[var(--accent)] px-4 py-3 text-left transition-colors active:duration-[25ms] active:scale-[0.985] cursor-pointer disabled:opacity-50"
+                  onClick={() => void handleSubmit(opt.value)}
+                >
+                  <span className="block text-sm font-semibold text-[var(--text-1)]">
+                    {opt.label}
+                  </span>
+                  {opt.evidence && (
+                    <span className="mt-0.5 block text-xs font-mono text-[var(--text-muted)]">
+                      {opt.evidence}
+                    </span>
+                  )}
+                </button>
+              ))}
+              <button
+                type="button"
+                className="w-full min-h-[48px] rounded-xl bg-[var(--surface-layer-3)] px-4 text-[var(--text-muted)] hover:text-white border border-[var(--border-neutral)] active:duration-[25ms] active:scale-[0.985] cursor-pointer"
+                onClick={handleCancelOrSkip}
+              >
+                Cancel
+              </button>
+            </div>
+          )}
 
           {currentQ.kind === 'confirm' && (
             <div className="mt-4 flex gap-3">
               <button
                 type="button"
-                className="flex-1 min-h-[48px] rounded-xl bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:brightness-110 active:duration-[25ms] active:translate-y-[1px] active:scale-[0.985] cursor-pointer"
+                disabled={submitting}
+                className="flex-1 min-h-[48px] rounded-xl bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:brightness-110 active:duration-[25ms] active:translate-y-[1px] active:scale-[0.985] cursor-pointer disabled:opacity-50"
                 onClick={() => void handleSubmit(currentQ.value)}
               >
                 Confirm
@@ -162,7 +206,8 @@ export function ReceiptVerifySheet({
               <div className="flex gap-3">
                 <button
                   type="submit"
-                  className="flex-1 min-h-[48px] rounded-xl bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:brightness-110 active:duration-[25ms] active:translate-y-[1px] active:scale-[0.985] cursor-pointer"
+                  disabled={submitting}
+                  className="flex-1 min-h-[48px] rounded-xl bg-[var(--accent)] font-semibold text-[var(--accent-ink)] hover:brightness-110 active:duration-[25ms] active:translate-y-[1px] active:scale-[0.985] cursor-pointer disabled:opacity-50"
                 >
                   Submit
                 </button>

@@ -397,3 +397,45 @@ describe('answer/confirm payload validation (F25)', () => {
     expect(row.lineItems[0]).toEqual({ description: 'x'.repeat(200), amount: 12.35, category: 'food' });
   });
 });
+
+describe('scrape accountId ownership validation (F8)', () => {
+  test('allows account member and rejects non-member for accountId', async () => {
+    const t = convexTest(schema, modules);
+    const aliceId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'Alice' }));
+    const bobId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'Bob' }));
+    const eveId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'Eve' }));
+
+    const asAlice = t.withIdentity({ subject: aliceId });
+    const asBob = t.withIdentity({ subject: bobId });
+    const asEve = t.withIdentity({ subject: eveId });
+
+    const { accountId } = (await asAlice.mutation(api.accounts.createAccount, {
+      umbrella: 'family',
+      name: 'F8 Scrape Board',
+    })) as { accountId: string };
+
+    await t.run(async (ctx) =>
+      ctx.db.insert('userProfiles', { userId: bobId, shareCode: 'F8SCRBOB' }),
+    );
+    await asAlice.mutation(api.accounts.inviteByCode, { accountId, code: 'F8SCRBOB' });
+    const invites = await asBob.query(api.accounts.listInvites, {});
+    await asBob.mutation(api.accounts.acceptInvite, { inviteId: invites[0].inviteId });
+
+    const payload = {
+      lines: [{ text: 'SHOP 25.00', conf: 90, y: 10, words: [] }],
+      width: 300,
+      height: 400,
+      lang: 'eng',
+      engine: 'tesseract.js@6',
+      capturedAt: Date.now(),
+    };
+
+    const ok = await asBob.mutation(api.receipts.scrape, { payload, accountId });
+    const row = await t.run(async (ctx) => ctx.db.get(ok.draftId));
+    expect(row?.accountId).toBe(accountId);
+
+    await expect(
+      asEve.mutation(api.receipts.scrape, { payload, accountId }),
+    ).rejects.toThrow(/not authorized/i);
+  });
+});

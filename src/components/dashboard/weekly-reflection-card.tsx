@@ -1,11 +1,48 @@
 // src/components/dashboard/weekly-reflection-card.tsx
 'use client';
 
-import { useEffect, useRef, useState } from 'react';
+import { useEffect, useId, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { Heart, Send, CheckCircle2, X } from 'lucide-react';
 import { Button } from '@/components/ui/button';
 import { usePsychologyStorage } from '@/hooks/use-psychology-storage';
+
+export const WEEKLY_REFLECTION_DISMISS_KEY = 'bb:weekly-reflection-dismissed:v1';
+// Matches isWeeklyReflectionDue's 6.5-day weekly cadence so a dismissal hides
+// this week's check-in and naturally re-prompts next week.
+const WEEKLY_DISMISS_TTL_MS = 6.5 * 24 * 60 * 60 * 1000;
+
+function readWeeklyDismissed(now = Date.now()): boolean {
+  if (typeof window === 'undefined') return false;
+  try {
+    const raw = window.localStorage.getItem(WEEKLY_REFLECTION_DISMISS_KEY);
+    if (!raw) return false;
+    const parsed = JSON.parse(raw) as { v?: unknown; dismissedAt?: unknown } | null;
+    if (
+      !parsed ||
+      parsed.v !== 1 ||
+      typeof parsed.dismissedAt !== 'number' ||
+      !Number.isFinite(parsed.dismissedAt)
+    ) {
+      return false;
+    }
+    return now - parsed.dismissedAt < WEEKLY_DISMISS_TTL_MS;
+  } catch {
+    return false;
+  }
+}
+
+function writeWeeklyDismissed(now = Date.now()): void {
+  if (typeof window === 'undefined') return;
+  try {
+    window.localStorage.setItem(
+      WEEKLY_REFLECTION_DISMISS_KEY,
+      JSON.stringify({ v: 1, dismissedAt: now }),
+    );
+  } catch {
+    // Ignore storage failures (private mode / quota exceeded)
+  }
+}
 
 export function WeeklyReflectionCard() {
   const { reflectionDue, saveReflection } = usePsychologyStorage();
@@ -15,6 +52,16 @@ export function WeeklyReflectionCard() {
   const [intention, setIntention] = useState('');
   const [submitted, setSubmitted] = useState(false);
   const dismissTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+  const idPrefix = useId();
+  const celebrationId = `${idPrefix}-celebration`;
+  const intentionId = `${idPrefix}-intention`;
+
+  // F37: read persisted dismiss state after mount so SSR and initial client render match.
+  useEffect(() => {
+    if (readWeeklyDismissed()) {
+      setDismissed(true);
+    }
+  }, []);
 
   useEffect(() => {
     return () => {
@@ -23,6 +70,11 @@ export function WeeklyReflectionCard() {
   }, []);
 
   if (!reflectionDue || dismissed) return null;
+
+  const handleDismiss = () => {
+    writeWeeklyDismissed();
+    setDismissed(true);
+  };
 
   const handleSubmit = (e: React.FormEvent) => {
     e.preventDefault();
@@ -55,7 +107,7 @@ export function WeeklyReflectionCard() {
 
         <button
           type="button"
-          onClick={() => setDismissed(true)}
+          onClick={handleDismiss}
           className="text-white/40 hover:text-white transition-colors"
           aria-label="Dismiss check-in"
         >
@@ -91,6 +143,7 @@ export function WeeklyReflectionCard() {
                 <button
                   key={opt.key}
                   type="button"
+                  aria-pressed={sentiment === opt.key}
                   onClick={() => setSentiment(opt.key as 'peaceful' | 'stretched' | 'overwhelmed')}
                   className={`rounded-xl p-2.5 text-xs font-semibold border transition-all text-center ${
                     sentiment === opt.key
@@ -106,10 +159,14 @@ export function WeeklyReflectionCard() {
             {/* Intention Input */}
             <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-white/50 mb-1">
+                <label
+                  htmlFor={celebrationId}
+                  className="block text-[10px] font-bold uppercase tracking-wider text-white/50 mb-1"
+                >
                   One Win or Celebration:
                 </label>
                 <input
+                  id={celebrationId}
                   type="text"
                   placeholder="e.g. Cooked meals at home 4 nights"
                   value={celebration}
@@ -119,10 +176,14 @@ export function WeeklyReflectionCard() {
               </div>
 
               <div>
-                <label className="block text-[10px] font-bold uppercase tracking-wider text-white/50 mb-1">
+                <label
+                  htmlFor={intentionId}
+                  className="block text-[10px] font-bold uppercase tracking-wider text-white/50 mb-1"
+                >
                   One Small Intention This Week:
                 </label>
                 <input
+                  id={intentionId}
                   type="text"
                   placeholder="e.g. Pause 24h before any online purchase"
                   value={intention}

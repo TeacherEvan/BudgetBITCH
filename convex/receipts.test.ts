@@ -469,3 +469,133 @@ test("ingestReceipt isolates idempotencyKey per user (guards cross-tenant leak)"
   expect(bodyB.fields.total.value).toBe(12.5);
 });
 
+// ---------------------------------------------------------------------------
+// F8: validate client-supplied accountId ownership on parseReceipt.
+// ---------------------------------------------------------------------------
+
+function mockGeminiSuccessFetch() {
+  return vi.fn().mockResolvedValue({
+    ok: true,
+    json: async () => ({
+      candidates: [
+        {
+          content: {
+            parts: [
+              {
+                text: JSON.stringify({
+                  amount: 42.0,
+                  merchant: "Member Market",
+                  category: "food",
+                  date: "2026-08-01",
+                  lineItems: [{ description: "Apples", amount: 42.0 }],
+                }),
+              },
+            ],
+          },
+        },
+      ],
+    }),
+  });
+}
+
+test("parseReceipt allows account owner and accepted member to persist receipts with accountId (F8)", async () => {
+  const aliceId = await seedUser(t, "f8-alice");
+  const bobId = await seedUser(t, "f8-bob");
+  const { accountId } = (await asUser(aliceId).mutation(api.accounts.createAccount, {
+    umbrella: "family",
+    name: "Shared Household",
+  })) as { accountId: string; boardId: string; inviteCode: string };
+
+  await t.run(async (ctx: any) =>
+    ctx.db.insert("userProfiles", { userId: bobId, shareCode: "F8BOB123" }),
+  );
+  await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+    accountId,
+    code: "F8BOB123",
+  });
+  const bobInvites = await asUser(bobId).query(api.accounts.listInvites, {});
+  await asUser(bobId).mutation(api.accounts.acceptInvite, {
+    inviteId: bobInvites[0].inviteId,
+  });
+
+  const mockFetch = mockGeminiSuccessFetch();
+  vi.stubGlobal("fetch", mockFetch);
+
+  try {
+    const ownerRes = await asUser(aliceId).action(api.receipts.parseReceipt, {
+      base64Image: "data:image/png;base64,abcdef",
+      accountId,
+    });
+    const memberRes = await asUser(bobId).action(api.receipts.parseReceipt, {
+      base64Image: "data:image/png;base64,abcdef",
+      accountId,
+    });
+
+    const ownerRow = await t.run(async (ctx: any) => ctx.db.get(ownerRes.receiptId));
+    const memberRow = await t.run(async (ctx: any) => ctx.db.get(memberRes.receiptId));
+    expect(ownerRow.accountId).toBe(accountId);
+    expect(memberRow.accountId).toBe(accountId);
+    expect(mockFetch).toHaveBeenCalledTimes(2);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+test("parseReceipt rejects non-member, removed member, and unknown accountId without calling Gemini (F8)", async () => {
+  const aliceId = await seedUser(t, "f8-owner");
+  const bobId = await seedUser(t, "f8-member");
+  const eveId = await seedUser(t, "f8-eve");
+  const { accountId } = (await asUser(aliceId).mutation(api.accounts.createAccount, {
+    umbrella: "family",
+    name: "Private Household",
+  })) as { accountId: string; boardId: string; inviteCode: string };
+
+  await t.run(async (ctx: any) =>
+    ctx.db.insert("userProfiles", { userId: bobId, shareCode: "F8MEM123" }),
+  );
+  await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+    accountId,
+    code: "F8MEM123",
+  });
+  const bobInvites = await asUser(bobId).query(api.accounts.listInvites, {});
+  await asUser(bobId).mutation(api.accounts.acceptInvite, {
+    inviteId: bobInvites[0].inviteId,
+  });
+
+  const mockFetch = mockGeminiSuccessFetch();
+  vi.stubGlobal("fetch", mockFetch);
+
+  try {
+    await expect(
+      asUser(eveId).action(api.receipts.parseReceipt, {
+        base64Image: "data:image/png;base64,abcdef",
+        accountId,
+      }),
+    ).rejects.toThrow(/not authorized/i);
+
+    await asUser(aliceId).mutation(api.accounts.removeMember, {
+      accountId,
+      userId: bobId,
+    });
+    await expect(
+      asUser(bobId).action(api.receipts.parseReceipt, {
+        base64Image: "data:image/png;base64,abcdef",
+        accountId,
+      }),
+    ).rejects.toThrow(/not authorized/i);
+
+    await expect(
+      asUser(aliceId).action(api.receipts.parseReceipt, {
+        base64Image: "data:image/png;base64,abcdef",
+        accountId: "nonexistent-account-id",
+      }),
+    ).rejects.toThrow(/Account not found/i);
+
+    expect(mockFetch).not.toHaveBeenCalled();
+    const stored = await t.run(async (ctx: any) => ctx.db.query("receipts").collect());
+    expect(stored).toHaveLength(0);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+

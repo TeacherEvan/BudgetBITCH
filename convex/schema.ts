@@ -81,7 +81,7 @@ export default defineSchema({
     boardId: v.string(),
     fromUserId: v.id("users"),
     toUserId: v.optional(v.id("users")),
-    status: v.string(), // 'pending' | 'accepted' | 'declined'
+    status: v.string(), // 'pending' | 'accepted' | 'declined' | 'expired'
     createdAt: v.number(),
     accountId: v.string(),
     // Shareable board-invite token (for QR/link joins). Empty for shareCode invites.
@@ -89,6 +89,7 @@ export default defineSchema({
   })
     .index("by_toUser_status", ["toUserId", "status"])
     .index("by_board", ["boardId"])
+    .index("by_board_and_status", ["boardId", "status"])
     // Invites the user SENT — needed so an account purge can remove them
     // without scanning the table.
     .index("by_fromUser", ["fromUserId"])

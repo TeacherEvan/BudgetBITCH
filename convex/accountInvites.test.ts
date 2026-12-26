@@ -706,3 +706,158 @@ describe("LINE identity account detach (F6)", () => {
     expect(b.accountId).toBeUndefined();
   });
 });
+
+describe("F5: pending-invite sweep beyond 250 historical invites", () => {
+  const EIGHT_DAYS_MS = 8 * 24 * 60 * 60 * 1000;
+
+  async function seedTerminalInvites(
+    boardId: string,
+    fromUserId: any,
+    accountId: string,
+    count: number,
+  ) {
+    const baseTime = Date.now();
+    await t.run(async (ctx: any) => {
+      for (let i = 0; i < count; i++) {
+        await ctx.db.insert("invites", {
+          boardId,
+          fromUserId,
+          status: i % 2 === 0 ? "accepted" : "declined",
+          createdAt: baseTime + i,
+          accountId,
+        });
+      }
+    });
+  }
+
+  test("removeMember revokes old pending bearer and targeted invites even past 250 newer terminal invites", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const carolId = await seedUser(t, "carol");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    const bobInvites = await asUser(bobId).query(api.accounts.listInvites, {});
+    await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: bobInvites[0].inviteId,
+    });
+
+    const { token: oldToken } = await asUser(aliceId).mutation(
+      api.accounts.createInviteToken,
+      { accountId },
+    );
+    const [bobTargetedId, carolTargetedId] = await t.run(async (ctx: any) => {
+      const bobInv = await ctx.db.insert("invites", {
+        boardId,
+        fromUserId: aliceId,
+        toUserId: bobId,
+        status: "pending",
+        createdAt: Date.now() - 10_000,
+        accountId,
+      });
+      const carolInv = await ctx.db.insert("invites", {
+        boardId,
+        fromUserId: aliceId,
+        toUserId: carolId,
+        status: "pending",
+        createdAt: Date.now() - 10_000,
+        accountId,
+      });
+      return [bobInv, carolInv];
+    });
+
+    // Crowd out the old 250-row newest-first scan window with terminal rows.
+    await seedTerminalInvites(boardId, aliceId, accountId, 260);
+
+    await asUser(aliceId).mutation(api.accounts.removeMember, {
+      accountId,
+      userId: bobId,
+    });
+
+    const tokenRow = await t.run(async (ctx: any) =>
+      ctx.db
+        .query("invites")
+        .withIndex("by_token", (q: any) => q.eq("token", oldToken))
+        .unique(),
+    );
+    const bobTargetedRow = await t.run(async (ctx: any) =>
+      ctx.db.get(bobTargetedId),
+    );
+    const carolTargetedRow = await t.run(async (ctx: any) =>
+      ctx.db.get(carolTargetedId),
+    );
+
+    expect(tokenRow.status).toBe("expired");
+    expect(bobTargetedRow.status).toBe("expired");
+    expect(carolTargetedRow.status).toBe("pending");
+
+    await expect(
+      asUser(bobId).mutation(api.accounts.redeemInviteToken, { token: oldToken }),
+    ).rejects.toThrow(/invalid or expired/);
+  });
+
+  test("loadPendingBoardInvites counts live old pending invites and expires stale ones past 250 newer terminal invites", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+
+    const staleInviteId = await t.run(async (ctx: any) => {
+      const stale = await ctx.db.insert("invites", {
+        boardId,
+        fromUserId: aliceId,
+        status: "pending",
+        createdAt: Date.now() - EIGHT_DAYS_MS,
+        accountId,
+        token: "f5-stale-token",
+      });
+      for (let i = 0; i < 7; i++) {
+        await ctx.db.insert("invites", {
+          boardId,
+          fromUserId: aliceId,
+          status: "pending",
+          createdAt: Date.now() - 20_000 - i * 1000,
+          accountId,
+          token: `f5-live-token-${i}`,
+        });
+      }
+      return stale;
+    });
+
+    await seedTerminalInvites(boardId, aliceId, accountId, 260);
+
+    // 7 live old pending invites + owner = MAX_MEMBERS (8), even though 260 newer terminal rows exist.
+    await expect(
+      asUser(aliceId).mutation(api.accounts.createInviteToken, { accountId }),
+    ).rejects.toThrow(/at most 8 members/);
+
+    // Now test expiry persistence when cap is not reached: remove the 7 live pending invites.
+    const { accountId: acc2, boardId: board2 } = await createAccount(
+      aliceId,
+      "family",
+      "Fam2",
+    );
+    const staleInvite2 = await t.run(async (ctx: any) =>
+      ctx.db.insert("invites", {
+        boardId: board2,
+        fromUserId: aliceId,
+        status: "pending",
+        createdAt: Date.now() - EIGHT_DAYS_MS,
+        accountId: acc2,
+        token: "f5-stale-token-2",
+      }),
+    );
+    await seedTerminalInvites(board2, aliceId, acc2, 260);
+
+    const created = await asUser(aliceId).mutation(api.accounts.createInviteToken, {
+      accountId: acc2,
+    });
+    expect(created.token).toBeTruthy();
+
+    const staleAfter2 = await t.run(async (ctx: any) => ctx.db.get(staleInvite2));
+    expect(staleAfter2.status).toBe("expired");
+    // Ensure the first board's stale row id is still referenced cleanly.
+    expect(staleInviteId).toBeTruthy();
+  });
+});

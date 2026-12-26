@@ -250,4 +250,187 @@ describe('ReceiptVerifySheet component', () => {
     );
     expect(onFinish).not.toHaveBeenCalled();
   });
+
+  // F27: choice question kind renders selectable options instead of an empty dialog.
+  test('renders choice question options with evidence, submits selected value, and advances/finishes', async () => {
+    const choiceQuestion: Question = {
+      kind: 'choice',
+      field: 'total',
+      prompt: 'Which total is correct?',
+      options: [
+        { value: '120.00', label: '120.00 (Subtotal)', evidence: 'SUBTOTAL 120.00' },
+        { value: '129.60', label: '129.60 (Total)' },
+      ],
+    };
+    const onAnswer = vi.fn();
+    const onFinish = vi.fn();
+
+    render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[choiceQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(screen.getByText('Which total is correct?')).toBeInTheDocument();
+    expect(screen.getByText('SUBTOTAL 120.00')).toBeInTheDocument();
+
+    const optBtn = screen.getByRole('button', { name: /129\.60 \(Total\)/i });
+    await act(async () => {
+      fireEvent.click(optBtn);
+    });
+
+    expect(mockTrigger).toHaveBeenCalledWith('selection');
+    expect(onAnswer).toHaveBeenCalledWith({ total: '129.60' });
+    expect(onFinish).toHaveBeenCalledTimes(1);
+  });
+
+  test('cancel button on choice question calls onCancel and never onFinish or onAnswer', () => {
+    const choiceQuestion: Question = {
+      kind: 'choice',
+      field: 'total',
+      prompt: 'Which total is correct?',
+      options: [{ value: '10.00', label: '10.00' }],
+    };
+    const onAnswer = vi.fn();
+    const onFinish = vi.fn();
+    const onCancel = vi.fn();
+
+    render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[choiceQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={onCancel}
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /cancel/i }));
+    expect(mockTrigger).toHaveBeenCalledWith('light');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onFinish).not.toHaveBeenCalled();
+    expect(onAnswer).not.toHaveBeenCalled();
+  });
+
+  // F34: accessible name, Escape-to-cancel, focus trap, and focus restore.
+  test('exposes accessible dialog name matching the question prompt (F34)', () => {
+    render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion]}
+        onAnswer={vi.fn()}
+        onFinish={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+
+    expect(
+      screen.getByRole('dialog', { name: 'Confirm total: 150.00' }),
+    ).toBeInTheDocument();
+  });
+
+  test('Escape triggers light haptic and calls onCancel — never onFinish (F34)', () => {
+    const onCancel = vi.fn();
+    const onFinish = vi.fn();
+
+    render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion]}
+        onAnswer={vi.fn()}
+        onFinish={onFinish}
+        onCancel={onCancel}
+      />
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(mockTrigger).toHaveBeenCalledWith('light');
+    expect(onCancel).toHaveBeenCalledTimes(1);
+    expect(onFinish).not.toHaveBeenCalled();
+  });
+
+  test('traps Tab and Shift+Tab focus inside the verify dialog (F34)', () => {
+    render(
+      <div>
+        <button type="button">Outside button</button>
+        <ReceiptVerifySheet
+          isOpen={true}
+          questions={[confirmQuestion]}
+          onAnswer={vi.fn()}
+          onFinish={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    );
+
+    const confirmBtn = screen.getByRole('button', { name: /confirm/i });
+    const cancelBtn = screen.getByRole('button', { name: /cancel/i });
+    const outsideBtn = screen.getByRole('button', { name: /outside button/i });
+
+    expect(document.activeElement).toBe(confirmBtn);
+
+    cancelBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(confirmBtn);
+
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(cancelBtn);
+
+    outsideBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(confirmBtn);
+  });
+
+  test('restores focus to the trigger element when the verify dialog closes (F34)', () => {
+    const { rerender } = render(
+      <div>
+        <button type="button">Open verify</button>
+        <ReceiptVerifySheet
+          isOpen={false}
+          questions={[confirmQuestion]}
+          onAnswer={vi.fn()}
+          onFinish={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    );
+
+    const trigger = screen.getByRole('button', { name: /open verify/i });
+    trigger.focus();
+    expect(document.activeElement).toBe(trigger);
+
+    rerender(
+      <div>
+        <button type="button">Open verify</button>
+        <ReceiptVerifySheet
+          isOpen={true}
+          questions={[confirmQuestion]}
+          onAnswer={vi.fn()}
+          onFinish={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    );
+
+    expect(document.activeElement).toBe(screen.getByRole('button', { name: /confirm/i }));
+
+    rerender(
+      <div>
+        <button type="button">Open verify</button>
+        <ReceiptVerifySheet
+          isOpen={false}
+          questions={[confirmQuestion]}
+          onAnswer={vi.fn()}
+          onFinish={vi.fn()}
+          onCancel={vi.fn()}
+        />
+      </div>
+    );
+
+    expect(document.activeElement).toBe(trigger);
+  });
 });

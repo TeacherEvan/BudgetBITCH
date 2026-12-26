@@ -16,6 +16,7 @@ export {
 } from "./scanActions";
 
 export {
+  verifyAccountAccess,
   saveReceipt,
   saveReceiptIdempotent,
   saveReceiptIdempotentWithStatus,

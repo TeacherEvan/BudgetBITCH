@@ -3,6 +3,7 @@
 import { useState, useRef, useEffect, useCallback } from 'react';
 import { Camera, Sparkles, Cpu, ScanLine, X, SwitchCamera } from 'lucide-react';
 import { Button } from '@/components/ui/button';
+import { useDialogFocus } from '@/hooks/use-dialog-focus';
 import type { ScanStage } from '@/hooks/use-quick-add-state';
 
 const STAGE_META: Record<
@@ -70,6 +71,7 @@ export function QuickAddCameraSheet({
   const videoRef = useRef<HTMLVideoElement | null>(null);
   const streamRef = useRef<MediaStream | null>(null);
   const libraryInputRef = useRef<HTMLInputElement | null>(null);
+  const liveDialogRef = useRef<HTMLDivElement | null>(null);
 
   // Stop current active media stream tracks
   const stopStream = useCallback(() => {
@@ -195,6 +197,13 @@ export function QuickAddCameraSheet({
     setIsVideoReady(false);
     stopStream();
   }, [stopStream]);
+
+  // F38: Escape-to-close, Tab focus trap, and focus restore for the live viewfinder dialog.
+  useDialogFocus({
+    isOpen: isLiveActive,
+    dialogRef: liveDialogRef,
+    onEscape: closeLiveStream,
+  });
 
   // A loadeddata event is the first point at which the video has a real frame:
   // readyState >= HAVE_CURRENT_DATA and a non-zero intrinsic size.
@@ -325,11 +334,13 @@ export function QuickAddCameraSheet({
       {/* Live Camera Stream Viewfinder Modal / Overlay */}
       {isLiveActive && (
         <div
+          ref={liveDialogRef}
+          tabIndex={-1}
           role="dialog"
           aria-modal="true"
           aria-label="Live Camera Viewfinder"
           data-testid="live-camera-viewfinder"
-          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-black/95 p-4 sm:p-6 backdrop-blur-xl animate-in fade-in duration-200"
+          className="fixed inset-0 z-50 flex flex-col items-center justify-between bg-black/95 p-4 sm:p-6 backdrop-blur-xl animate-in fade-in duration-200 outline-none"
         >
           {/* Top Bar Controls */}
           <div className="w-full max-w-md flex items-center justify-between z-10 pt-2">

@@ -2,6 +2,7 @@ import { Doc } from "../_generated/dataModel";
 import { mutation, query } from "../_generated/server";
 import { v, ConvexError } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { assertUserCanAccessAccount } from "../accounts/helpers";
 import { scrape as scrapeEngine } from "../lib/receipt/engine";
 import { applyAnswers, generateQuestions } from "../lib/receipt/questions";
 import type { FieldCandidate, FieldName, OcrPayload } from "../lib/receipt/types";
@@ -101,6 +102,12 @@ export const scrape = mutation({
       throw new ConvexError("Authentication required");
     }
 
+    // F8: validate client-supplied accountId belongs to caller before inserting
+    const accountId = args.accountId?.trim() || undefined;
+    if (accountId) {
+      await assertUserCanAccessAccount(ctx, userId, accountId);
+    }
+
     // 5000 lines cap (mirroring ingestSchema.ts)
     if (args.payload.lines.length < 1) {
       throw new ConvexError("Payload must contain at least one line");
@@ -140,7 +147,7 @@ export const scrape = mutation({
 
     const draftId = await ctx.db.insert("receipts", {
       userId,
-      accountId: args.accountId,
+      accountId,
       amount,
       merchant,
       category,

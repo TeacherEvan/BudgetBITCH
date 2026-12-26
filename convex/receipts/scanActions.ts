@@ -143,6 +143,18 @@ export const parseReceipt = action({
       throw new ConvexError("Authentication required to parse receipts");
     }
 
+    // F8: validate client-supplied accountId belongs to caller before calling Gemini
+    const accountId = args.accountId?.trim() || undefined;
+    if (accountId) {
+      const allowed: boolean = await ctx.runQuery(
+        internal.receipts.verifyAccountAccess,
+        { userId, accountId },
+      );
+      if (!allowed) {
+        throw new ConvexError("You are not authorized for this account");
+      }
+    }
+
     const apiKey = process.env.GEMINI_API_KEY;
     if (!apiKey) {
       throw new ConvexError(
@@ -258,7 +270,7 @@ Do not include any formatting, markdown wrappers, or extra text. Output ONLY the
       // Persist to Convex using internal mutation
       const receiptId = await ctx.runMutation(internal.receipts.saveReceipt, {
         userId,
-        accountId: args.accountId,
+        accountId,
         amount,
         merchant,
         category,

@@ -84,3 +84,32 @@ export async function getBoardMemberIds(
     .map((r) => r.userId)
     .filter((id): id is Id<"users"> => id !== undefined);
 }
+
+/**
+ * Verify that `userId` owns `accountId` or is a member of its shared board.
+ * Throws a ConvexError when the account does not exist or the user lacks access.
+ */
+export async function assertUserCanAccessAccount(
+  ctx: QueryCtx,
+  userId: Id<"users">,
+  accountId: string,
+): Promise<void> {
+  const acc = await ctx.db
+    .query("accounts")
+    .withIndex("by_accountId", (q) => q.eq("accountId", accountId))
+    .unique();
+  if (!acc) throw new ConvexError("Account not found");
+  let authorized = acc.ownerId === userId;
+  if (!authorized && acc.boardId) {
+    authorized =
+      (await ctx.db
+        .query("boardMembers")
+        .withIndex("by_user_and_board", (q) =>
+          q.eq("userId", userId).eq("boardId", acc.boardId!),
+        )
+        .first()) !== null;
+  }
+  if (!authorized) {
+    throw new ConvexError("You are not authorized for this account");
+  }
+}

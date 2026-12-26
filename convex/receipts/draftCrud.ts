@@ -2,6 +2,20 @@ import { mutation, query, internalMutation, internalQuery, type MutationCtx } fr
 import type { Doc, Id } from "../_generated/dataModel";
 import { v, ConvexError, type Infer } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { assertUserCanAccessAccount } from "../accounts/helpers";
+
+// F8: verify that an action caller owns or belongs to the requested account
+// before making upstream API calls.
+export const verifyAccountAccess = internalQuery({
+  args: {
+    userId: v.id("users"),
+    accountId: v.string(),
+  },
+  handler: async (ctx, args) => {
+    await assertUserCanAccessAccount(ctx, args.userId, args.accountId);
+    return true;
+  },
+});
 
 // Internal mutation to save receipt (called from action)
 export const saveReceipt = internalMutation({
@@ -30,7 +44,11 @@ export const saveReceipt = internalMutation({
     lineItems: v.optional(v.any()),
   },
   handler: async (ctx, args) => {
-    return await ctx.db.insert("receipts", args);
+    const accountId = args.accountId?.trim() || undefined;
+    if (accountId) {
+      await assertUserCanAccessAccount(ctx, args.userId, accountId);
+    }
+    return await ctx.db.insert("receipts", { ...args, accountId });
   },
 });
 
