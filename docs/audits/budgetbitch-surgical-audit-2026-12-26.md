@@ -282,3 +282,35 @@ All six findings left open after Pass 2 are now closed with regression tests:
 | `npm test` | `Test Files  150 passed (150)` / `Tests  926 passed (926)` (`Duration  101.94s`) |
 | `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  302 passed (302)` (`Duration  7.28s`) |
 | `npm run build` | `✓ Compiled successfully in 6.6s` / `✓ Finished TypeScript in 18.1s` / `✓ Generating static pages using 3 workers (19/19) in 413ms` |
+
+### Pass 4 — independent review findings closed (`1034b91`)
+
+All 8 findings from the independent read-only review (`agy-review.out`, `VERDICT: FIX FIRST`) plus the `convex/purge.ts` minor note were confirmed against `720eda9` and closed with regression tests:
+
+| Finding | Fix | Test |
+| :--- | :--- | :--- |
+| **#1 [P0]** `pushAccountBoard` strips deletes on personal/solo boards | `convex/accounts/accountBoardSync.ts`: count distinct `boardMembers` for `targetBoardId` (`.take(MAX_MEMBERS + 42)`) and only call `stripUnauthorizedDeletes` when distinct member count `>= 2`. `pushBoard` (couple board) stays enforced unconditionally. | `convex/accounts.test.ts` (personal board delete kept; solo 1-member account delete kept; 2-member delete still stripped) |
+| **#2 [P1]** `{ value: null }` without `deleted: true` bypasses consent + missing `value` | `convex/boardMerge.ts`: `isDeletionRecord` treats `deleted === true \|\| value === null \|\| value === undefined` as a deletion in `stripUnauthorizedDeletes` (incoming and existing) and GC in `mergeRecords`; `validateBoardPayload` rejects missing `value`. `convex/accounts/accountBoardSync.ts`: rejects non-object `data` and `value === undefined` / `updatedAt === undefined`. | `convex/boardMerge.test.ts`, `convex/sharedBoards.test.ts`, `convex/accounts.test.ts` (also updated 2 legacy flat-shape test payloads to canonical `{ value, updatedAt }`) |
+| **#3 [P1]** Tax-inclusive reconciliation drops tax + `ScannedReceiptCard` hardcodes `0.05` | `src/modules/budgeting/line-item-rollup.ts`: when `Math.abs(itemsSum - expense.amount) > tolerance`, attribute `expense.amount - itemsSum` to `expense.category` so `sum(actuals) === expense.amount`. `src/components/quick-add/scanned-receipt-card.tsx`: replaced inline `<= 0.05` check with shared `amountsReconcile(itemsSum, totalNum, taxNum)`. | `src/modules/budgeting/line-item-rollup.test.ts`, `src/components/quick-add/scanned-receipt-card.test.tsx` |
+| **#4 [P1]** F12b account-sync pull drain drops switched board & poisons `lastAppliedAt` | `src/hooks/use-account-sync.ts`: moved `pendingPullRef` above listeners, cleared it on `source === "switch"`, compared `next.boardId !== boardIdRef.current` in the drain loop (skipping stale entries with `continue`), and guarded `lastAppliedAt.current = ...` with `boardIdRef.current === next.boardId` (and `=== bid` in `doPush`). | `src/hooks/use-account-sync.test.tsx` (switch mid-`applyRemoteBoard` applies new board and accepts subsequent update below old board's timestamp) |
+| **#5 [P2]** F25 `confirm` raw `corrections`, `overrides.items`, and `answer`/`syncOfflineDraft` field validation | `convex/receipts/scrapeBot.ts`: `isPlainObject` check; `confirm` stores sanitized `cleanOverrides` only (never raw `args.overrides`), validates & persists `overrides.items` (bot shape, max 100); `validateAnswers` + `columnsFromFields` run `validateAmount`, `normalizeCategory`, `validateDate`, `validateMerchant`, and `.trim().slice(0, 8)` currency cap; `syncOfflineDraft` checks `args.answers !== undefined`. `convex/lib/receipt/questions.ts`: `ANSWERABLE_FIELDS` includes `tax` with float parsing. | `convex/receipts-scrape.test.ts` |
+| **#6 [P2]** `listReceipts` cursor crashes on malformed/wrong-table IDs and treats `":id"` as `0` | `convex/receipts/draftCrud.ts`: require `timePart.trim() !== ""` before `Number(...)` and resolve `idPart` via `ctx.db.normalizeId("receipts", idPart)`. | `convex/draftCrud.test.ts` (`:abc`, whitespace, `2000:not-an-id`, wrong-table ID) |
+| **#7 [P2]** Per-line `originalAmount` stamps full receipt total + F42 retry/discard consent | `src/components/receipt/receipt-drafts-list.tsx`: itemized rows record `originalAmount: Math.round(it.amount * 100) / 100`; retries reuse existing row IDs via `updateExpense` (persisted in `localStorage` key `bb:draftSavedRows:v1`); excess-row and Discard cleanup route through `runSharedDelete`. | `src/components/receipt/receipt-drafts-list.test.tsx` (updated to assert `originalAmount: 20` / `10` and ID reuse; added shared-board remount + `requestDelete` test) |
+| **#8 [P3]** Telemetry `rateKey` checks `Origin` before `sessionId` | `src/app/api/telemetry/route.ts`: check `x-vercel-forwarded-for`, `x-real-ip`, `x-forwarded-for` in order, then `session:${sessionId}`, then `origin:${origin}`. | `src/app/api/telemetry/route.test.ts` |
+| **Minor** `destroyBoard` skips co-members' `lineUsers.accountId` | `convex/purge.ts`: call `clearLineAccountLinks(ctx, row.userId, resolvedAccountId)` before deleting co-member `boardMembers` rows in `destroyBoard`; pass `accountId` from `executePurge`. | `convex/purge.test.ts` |
+
+### Pass 4 verification (record of truth — Actions still billing-locked)
+
+| Gate | Exact Result |
+| :--- | :--- |
+| `npm run lint` | `✖ 15 problems (0 errors, 15 warnings)` |
+| `npm run typecheck` | exit 0 (`tsc --noEmit`) |
+| `node scripts/check-idb-stores.mjs` | `[idb-schema-guard] OK: all 9 USER_DATA_STORES entries have a createObjectStore() call in upgrade().` |
+| `node scripts/check-csp-hosts.mjs` | `[csp-host-guard] OK: 5 literal host(s) across 276 source files are all allowed by connect-src/script-src (api.frankfurter.dev, cdn.jsdelivr.net, nominatim.openstreetmap.org, static.line-systems.com, tessdata.projectnaptha.com).` |
+| `node scripts/check-stale-bug-comments.mjs` | `✅ No stale bug comments in 250 test file(s).` |
+| `node scripts/check-convex-imports.mjs` | `✅ Convex import guard: all relative imports resolve.` |
+| `TZ=UTC` focused client/API tests | `Test Files  5 passed (5)` / `Tests  51 passed (51)` (`Duration  8.80s`) |
+| `TZ=UTC` focused Convex tests | `Test Files  6 passed (6)` / `Tests  101 passed (101)` (`Duration  2.65s`) |
+| `npm test` | `Test Files  150 passed (150)` / `Tests  933 passed (933)` (`Duration  96.72s`) |
+| `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  316 passed (316)` (`Duration  7.33s`) |
+| `npm run build` | `✓ Compiled successfully in 2.3s` / `✓ Finished TypeScript in 18.3s` / `✓ Generating static pages using 3 workers (19/19) in 455ms` |
