@@ -293,18 +293,31 @@ export async function unlockLocalVault(password: string): Promise<boolean> {
 
   // Back-compat: rehash a legacy 100k lock at 600k once it is successfully
   // unlocked, and collapse the old split keys into the single new blob.
-  if (blob.iterations < LOCK_ITERATIONS || readBlob() === null) {
+  // F19: only drop the legacy keys after the new blob is verified to have
+  // persisted — a failed storage write must not destroy the only working lock.
+  const needsMigration = blob.iterations < LOCK_ITERATIONS || readBlob() === null;
+  let legacySafeToRemove = true;
+  if (needsMigration) {
     const newSalt = window.crypto.getRandomValues(new Uint8Array(16));
     const newHash = await hashPassword(password, newSalt, LOCK_ITERATIONS);
-    safeSet('local', LOCAL_LOCK_BLOB_KEY, JSON.stringify({
+    const newBlob = {
       version: LOCK_VERSION,
       salt: bytesToHex(newSalt),
       hash: newHash,
       iterations: LOCK_ITERATIONS,
-    } satisfies LockBlob));
+    } satisfies LockBlob;
+    safeSet('local', LOCAL_LOCK_BLOB_KEY, JSON.stringify(newBlob));
+    const written = readBlob();
+    legacySafeToRemove =
+      written !== null && written.hash === newBlob.hash && written.salt === newBlob.salt;
+    if (!legacySafeToRemove) {
+      console.warn('[LocalLock] Rehash did not persist; keeping legacy lock keys.');
+    }
   }
-  safeRemove('local', LOCAL_LOCK_SALT_KEY);
-  safeRemove('local', LOCAL_LOCK_HASH_KEY);
+  if (legacySafeToRemove) {
+    safeRemove('local', LOCAL_LOCK_SALT_KEY);
+    safeRemove('local', LOCAL_LOCK_HASH_KEY);
+  }
   clearFailures();
   safeSet('session', LOCAL_SESSION_KEY, 'unlocked');
   const ownerId = getOrCreateLocalOwnerId();

@@ -5,6 +5,7 @@ import { api } from "../_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import {
   mergeRecords,
+  stripUnauthorizedDeletes,
   StoredRecord,
   validateBoardPayload,
 } from "../boardMerge";
@@ -80,27 +81,50 @@ export const pushAccountBoard = mutation({
       }
     }
 
-    const incoming = (args.data ?? {}) as Record<string, StoredRecord>;
-    const invalid = validateBoardPayload(incoming);
+    const incomingRaw = (args.data ?? {}) as Record<string, StoredRecord>;
+    const invalid = validateBoardPayload(incomingRaw);
     if (invalid.length > 0) {
       return {
         success: false,
         reason: `Invalid payload: ${invalid.length} malformed key(s), e.g. ${invalid[0]}`,
       };
     }
-    const { merged, changed } = mergeRecords(
-      board.data as Record<string, StoredRecord> | null,
-      incoming,
-    );
+    // 512 KB payload cap (Convex doc limit is 1 MB) — mirror pushBoard.
+    const dataSize = new TextEncoder().encode(JSON.stringify(args.data ?? {})).length;
+    if (dataSize > 512 * 1024) {
+      return { success: false, reason: "Push payload exceeds 512 KB limit" };
+    }
+    // Clamp client clocks to now + 60s so a hostile future timestamp cannot
+    // lock a key in LWW forever (per-record and board-level).
+    const now = Date.now();
+    const clockCeiling = now + 60_000;
+    const effectiveUpdatedAt = Math.min(args.updatedAt, clockCeiling);
+    const incoming: Record<string, StoredRecord> = {};
+    for (const [key, rec] of Object.entries(incomingRaw)) {
+      incoming[key] = {
+        ...rec,
+        updatedAt: Math.min(rec.updatedAt, clockCeiling),
+      };
+    }
+    // Two-party delete consent (F1): a push cannot tombstone a live
+    // consent-governed record; only approveItemDelete does that.
+    const existingData = board.data as Record<string, StoredRecord> | null;
+    const { allowed, rejected } = stripUnauthorizedDeletes(existingData, incoming);
+    const { merged, changed } = mergeRecords(existingData, allowed);
     const newUpdatedAt = changed
-      ? Math.max(board.updatedAt, args.updatedAt + 1)
+      ? Math.max(board.updatedAt, effectiveUpdatedAt + 1)
       : board.updatedAt;
     await ctx.db.patch(board._id, {
       data: merged,
       updatedAt: newUpdatedAt,
       updatedBy: userId,
     });
-    return { success: true, applied: true, updatedAt: newUpdatedAt };
+    return {
+      success: true,
+      applied: true,
+      updatedAt: newUpdatedAt,
+      rejectedDeletes: rejected,
+    };
   },
 });
 

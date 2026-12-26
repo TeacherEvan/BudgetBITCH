@@ -667,3 +667,69 @@ describe("invite token (QR / link)", () => {
   });
 });
 
+describe("pushAccountBoard consent + clock guards (F1/F7)", () => {
+  async function familyWithBob() {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    const invites = await asUser(bobId).query(api.accounts.listInvites, {});
+    await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: invites[0].inviteId,
+    });
+    return { aliceId, bobId, boardId };
+  }
+
+  test("refuses a client-authored tombstone over a live record and keeps it alive", async () => {
+    const { aliceId, bobId, boardId } = await familyWithBob();
+    await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.success).toBe(true);
+    expect(res.rejectedDeletes).toEqual(["expenses:e1"]);
+
+    const board = (await asUser(aliceId).query(api.accounts.getAccountBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].deleted).not.toBe(true);
+    expect(board.data["expenses:e1"].value.amount).toBe(120);
+  });
+
+  test("clamps future-dated records and the board clock to now + 60s", async () => {
+    const { aliceId, boardId } = await familyWithBob();
+    const before = Date.now();
+    const farFuture = before + 10 * 365 * 24 * 60 * 60 * 1000;
+    await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 10 }, updatedAt: farFuture } },
+      updatedAt: farFuture,
+    });
+    const after = Date.now();
+    const board = (await asUser(aliceId).query(api.accounts.getAccountBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].updatedAt).toBeLessThanOrEqual(after + 60_000);
+    expect(board.data["expenses:e1"].updatedAt).toBeGreaterThanOrEqual(before + 59_000);
+    expect(board.updatedAt).toBeLessThanOrEqual(after + 61_000);
+  });
+
+  test("rejects payloads above the 512 KB cap", async () => {
+    const { aliceId, boardId } = await familyWithBob();
+    const big = "x".repeat(600 * 1024);
+    const res = (await asUser(aliceId).mutation(api.accounts.pushAccountBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", note: big }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    })) as any;
+    expect(res.success).toBe(false);
+    expect(res.reason).toMatch(/512 KB/);
+  });
+});

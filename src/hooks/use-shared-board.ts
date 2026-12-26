@@ -172,36 +172,48 @@ export function useSharedBoard(): UseSharedBoard {
   }, [isAuthenticated, myProfile, ensureProfile]);
 
   // PULL: apply remote board when newer than what we last applied.
+  // F12: a snapshot that arrives while an apply is in flight is remembered and
+  // drained right after, instead of being dropped (which lost the newer update
+  // until some later push happened to bump the board again).
+  const pendingPullRef = useRef<{ data: unknown; updatedAt: number } | null>(null);
   useEffect(() => {
     if (!isActive || !board) return;
     if (board.updatedAt <= lastAppliedAt.current) return;
-    if (applyingRemote.current) return;
 
-    // Honor "Reset all data": never re-inject a couple board the user just wiped.
-    let resetAt = 0;
-    try {
-      resetAt = Number(
-        typeof window !== 'undefined'
-          ? localStorage.getItem('bb:lastResetAt') || '0'
-          : '0',
-      );
-    } catch {
-      resetAt = 0;
-    }
-    if (resetAt > 0 && board.updatedAt <= resetAt) {
-      console.log('[SharedBoard] Skipping board pull: board predates last reset.');
-      lastAppliedAt.current = board.updatedAt;
-      return;
-    }
+    pendingPullRef.current = { data: board.data, updatedAt: board.updatedAt };
+    if (applyingRemote.current) return;
 
     const apply = async () => {
       applyingRemote.current = true;
       try {
-        if (board.data) {
-          await applyRemoteBoard(board.data as Record<string, { value: unknown; updatedAt: number }>);
+        while (pendingPullRef.current) {
+          const next = pendingPullRef.current;
+          pendingPullRef.current = null;
+          if (next.updatedAt <= lastAppliedAt.current) continue;
+
+          // Honor "Reset all data": never re-inject a couple board the user just wiped.
+          let resetAt = 0;
+          try {
+            resetAt = Number(
+              typeof window !== 'undefined'
+                ? localStorage.getItem('bb:lastResetAt') || '0'
+                : '0',
+            );
+          } catch {
+            resetAt = 0;
+          }
+          if (resetAt > 0 && next.updatedAt <= resetAt) {
+            console.log('[SharedBoard] Skipping board pull: board predates last reset.');
+            lastAppliedAt.current = next.updatedAt;
+            continue;
+          }
+
+          if (next.data) {
+            await applyRemoteBoard(next.data as Record<string, { value: unknown; updatedAt: number }>);
+          }
+          lastAppliedAt.current = next.updatedAt;
+          setLastSyncedAt(next.updatedAt);
         }
-        lastAppliedAt.current = board.updatedAt;
-        setLastSyncedAt(board.updatedAt);
       } finally {
         applyingRemote.current = false;
       }

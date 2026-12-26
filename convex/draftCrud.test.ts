@@ -124,7 +124,7 @@ describe("listReceipts - index-safe windowed pagination", () => {
     });
     expect(page1.receipts).toHaveLength(1);
     expect(page1.receipts[0]._id).toEqual(r3);
-    expect(page1.nextCursor).toBe("3000");
+    expect(page1.nextCursor).toMatch(/^3000:/);
     expect(page1.truncated).toBeUndefined();
 
     // Second page - cursor from page1 (should get r2)
@@ -134,7 +134,7 @@ describe("listReceipts - index-safe windowed pagination", () => {
     });
     expect(page2.receipts).toHaveLength(1);
     expect(page2.receipts[0]._id).toEqual(r2);
-    expect(page2.nextCursor).toBe("2000");
+    expect(page2.nextCursor).toMatch(/^2000:/);
     expect(page2.truncated).toBeUndefined();
 
     // Third page - cursor from page2 (should get r1)
@@ -299,7 +299,7 @@ describe("listReceipts - index-safe windowed pagination", () => {
     });
     expect(page1.receipts).toHaveLength(1);
     expect(page1.receipts[0]._id).toEqual(line1);
-    expect(page1.nextCursor).toBe("1000");
+    expect(page1.nextCursor).toMatch(/^1000:/);
     // Bounded: a single bounded pass over the 62 existing rows, not repeated
     // growing take() windows that re-read the index head.
     expect((page1 as any).scanned).toBeLessThanOrEqual(62);
@@ -337,5 +337,38 @@ describe("listReceipts - index-safe windowed pagination", () => {
     const ids = res.receipts.map((r: any) => r._id);
     expect(ids).toContain(a);
     expect(ids).toContain(b);
+  });
+
+  test("(g) pagination does not skip receipts sharing the boundary parsedAt (F24)", async () => {
+    const userId = await seedUser(t, "f24");
+    const base = {
+      userId,
+      amount: 1,
+      merchant: "Same Ms",
+      category: "food",
+      parsedAt: 7777,
+      source: "app",
+      status: "draft",
+      imageMimeType: "image/jpeg",
+      imageSizeBytes: 10,
+      geminiModel: "gemini-2.5-flash",
+    };
+    const a = await insertReceipt(t, base);
+    const b = await insertReceipt(t, base);
+    const c = await insertReceipt(t, base);
+
+    const collected: any[] = [];
+    let cursor: string | null | undefined = undefined;
+    for (let i = 0; i < 5; i++) {
+      const page: any = await asUser(userId).query(api.receipts.draftCrud.listReceipts, {
+        limit: 1,
+        ...(cursor ? { cursor } : {}),
+      });
+      collected.push(...page.receipts.map((r: any) => r._id));
+      cursor = page.nextCursor;
+      if (!cursor) break;
+    }
+    expect(new Set(collected).size).toBe(3);
+    expect(collected.sort()).toEqual([a, b, c].sort());
   });
 });

@@ -172,6 +172,40 @@ export const scrape = mutation({
   },
 });
 
+const ANSWER_FIELDS: ReadonlySet<string> = new Set([
+  "total",
+  "date",
+  "merchant",
+  "category",
+  "currency",
+  "tax",
+]);
+
+/** F25: coerce a client `answers` payload to known field names + short scalars. */
+function validateAnswers(raw: unknown): Record<string, string> {
+  if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
+    throw new ConvexError("answers must be an object of field: value pairs");
+  }
+  const entries = Object.entries(raw as Record<string, unknown>);
+  if (entries.length > 20) {
+    throw new ConvexError("answers payload has too many fields");
+  }
+  const clean: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    if (!ANSWER_FIELDS.has(key)) continue;
+    if (typeof value === "string") {
+      clean[key] = value.slice(0, 200);
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      clean[key] = String(value);
+    } else if (typeof value === "boolean") {
+      continue;
+    } else {
+      throw new ConvexError(`Invalid value for answer ${key}`);
+    }
+  }
+  return clean;
+}
+
 // Scraper Bot: Answer verification questions
 export const answer = mutation({
   args: {
@@ -189,7 +223,11 @@ export const answer = mutation({
 
     const { fields: currentFields, confidence: currentConfidence } = fieldsFromReceipt(draft);
 
-    const folded = applyAnswers(currentFields, currentConfidence, args.answers);
+    // F25: `answers` arrives as v.any(). Only the known FieldName keys with
+    // short scalar values may be folded into a receipt — no objects, arrays,
+    // unbounded strings or non-finite numbers.
+    const cleanAnswers = validateAnswers(args.answers);
+    const folded = applyAnswers(currentFields, currentConfidence, cleanAnswers);
     const questions = generateQuestions(folded.updatedFields, folded.updatedConfidence);
     const columns = columnsFromFields(folded.updatedFields, draft);
 
@@ -239,8 +277,31 @@ export const confirm = mutation({
       if (validatedDate !== null) patch.date = validatedDate;
     }
     if (overrides.tax !== undefined) patch.tax = validateAmount(overrides.tax);
-    if (overrides.currency !== undefined) patch.currency = String(overrides.currency).trim();
-    if (overrides.lineItems !== undefined) patch.lineItems = overrides.lineItems;
+    if (overrides.currency !== undefined) {
+      patch.currency = String(overrides.currency).trim().slice(0, 8);
+    }
+    if (overrides.lineItems !== undefined) {
+      // F25: line items are persisted verbatim — keep only well-formed rows.
+      if (!Array.isArray(overrides.lineItems)) {
+        throw new ConvexError("lineItems must be an array");
+      }
+      if (overrides.lineItems.length > 100) {
+        throw new ConvexError("Too many line items (max 100)");
+      }
+      patch.lineItems = overrides.lineItems.map((item: unknown) => {
+        if (typeof item !== "object" || item === null) {
+          throw new ConvexError("Invalid line item");
+        }
+        const li = item as Record<string, unknown>;
+        return {
+          description: String(li.description ?? "").slice(0, 200),
+          amount: validateAmount(li.amount),
+          ...(typeof li.category === "string"
+            ? { category: normalizeCategory(li.category) }
+            : {}),
+        };
+      });
+    }
     await ctx.db.patch(args.draftId, patch);
 
     const merchantName = String(patch.merchant ?? draft.merchant ?? "") || "Unknown";
@@ -306,7 +367,7 @@ export const syncOfflineDraft = mutation({
 
       if (args.answers) {
         const { fields: storedFields, confidence: storedConfidence } = fieldsFromReceipt(existing);
-        const folded = applyAnswers(storedFields, storedConfidence, args.answers);
+        const folded = applyAnswers(storedFields, storedConfidence, validateAnswers(args.answers));
         Object.assign(patch, columnsFromFields(folded.updatedFields, existing), {
           confidence: folded.updatedConfidence,
           questionsAsked: generateQuestions(folded.updatedFields, folded.updatedConfidence),
@@ -355,7 +416,7 @@ export const syncOfflineDraft = mutation({
     let confidence = result.confidence;
 
     if (args.answers) {
-      const folded = applyAnswers(fields, confidence, args.answers);
+      const folded = applyAnswers(fields, confidence, validateAnswers(args.answers));
       fields = folded.updatedFields;
       confidence = folded.updatedConfidence;
     }

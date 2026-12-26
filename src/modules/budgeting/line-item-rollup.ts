@@ -51,6 +51,7 @@ export interface LedgerRow {
 }
 
 import { roundCurrency } from '@/lib/utils/currency';
+import { amountsReconcile } from '@/lib/receipt/map-category';
 
 /** @deprecated Use roundCurrency from @/lib/utils/currency instead. */
 export function round2(value: number): number {
@@ -61,11 +62,6 @@ function sumItems(items: readonly ReceiptLineItem[]): number {
   return items.reduce((total, itemLine) => total + (Number(itemLine.amount) || 0), 0);
 }
 
-/** Absolute drift allowed between the item sum and the receipt total. */
-function tolerance(amount: number): number {
-  return Math.max(0.02, Math.abs(amount) * 0.01);
-}
-
 /**
  * True when the expense has line items we can safely split by category:
  * a non-empty array whose amounts reconcile with the receipt total.
@@ -73,7 +69,8 @@ function tolerance(amount: number): number {
 export function hasTrustworthyLineItems(expense: ExpenseEntry): boolean {
   const items = expense.lineItems;
   if (!Array.isArray(items) || items.length === 0) return false;
-  return Math.abs(sumItems(items) - expense.amount) <= tolerance(expense.amount);
+  const tax = typeof expense.tax === 'number' && Number.isFinite(expense.tax) ? expense.tax : undefined;
+  return amountsReconcile(sumItems(items), expense.amount, tax);
 }
 
 /**

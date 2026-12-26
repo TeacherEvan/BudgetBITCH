@@ -48,6 +48,30 @@ export async function ensureProfileDoc(
   throw new ConvexError("Failed to allocate a user sharing profile");
 }
 
+/**
+ * F6: detach LINE identities bound to an account the user has left or been
+ * removed from, so later LINE receipts are not attributed to an account the
+ * user no longer belongs to. Returns the number of rows cleared.
+ */
+export async function clearLineAccountLinks(
+  ctx: MutationCtx,
+  userId: Id<"users">,
+  accountId: string,
+): Promise<number> {
+  const rows = await ctx.db
+    .query("lineUsers")
+    .withIndex("by_user", (q) => q.eq("userId", userId))
+    .take(50);
+  let cleared = 0;
+  for (const row of rows) {
+    if (row.accountId === accountId) {
+      await ctx.db.patch(row._id, { accountId: undefined });
+      cleared++;
+    }
+  }
+  return cleared;
+}
+
 export async function getBoardMemberIds(
   ctx: QueryCtx,
   boardId: string,

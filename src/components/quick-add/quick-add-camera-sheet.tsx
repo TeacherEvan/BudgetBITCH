@@ -255,6 +255,15 @@ export function QuickAddCameraSheet({
     loading && scanStage !== 'idle' && scanStage !== 'complete';
   const stageInfo = isActivelyScanning ? STAGE_META[scanStage] : null;
 
+  // F33: reset the input after every selection so picking the same file (or
+  // re-taking the same photo) fires `change` again instead of being a no-op.
+  const handleInputChange = (e: React.ChangeEvent<HTMLInputElement>) => {
+    const input = e.target;
+    void Promise.resolve(handleFileChange(e)).finally(() => {
+      input.value = '';
+    });
+  };
+
   return (
     <>
       <Button
@@ -275,7 +284,7 @@ export function QuickAddCameraSheet({
             (fileInputRef as React.MutableRefObject<HTMLInputElement | null>).current = el;
           }
         }}
-        onChange={handleFileChange}
+        onChange={handleInputChange}
         accept="image/*"
         capture="environment"
         className="hidden"
@@ -287,7 +296,7 @@ export function QuickAddCameraSheet({
       <input
         type="file"
         ref={libraryInputRef}
-        onChange={handleFileChange}
+        onChange={handleInputChange}
         accept="image/*"
         className="hidden"
         data-testid="library-file-input"

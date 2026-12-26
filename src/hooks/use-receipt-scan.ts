@@ -13,7 +13,7 @@ import {
   updateOfflineDraft,
   type OfflineReceiptDraft,
 } from '../lib/db/stores/receipt-drafts-store';
-import { addExpense } from '../lib/db/stores/expenses-store';
+import { addExpense, updateExpense } from '../lib/db/stores/expenses-store';
 import { generateId } from '../lib/db/local-db';
 import { categorizeReceipt } from '../../convex/lib/receipt/categorize';
 import { mapCategory } from '../lib/receipt/map-category';
@@ -29,6 +29,9 @@ export function useReceiptScan() {
   // an answer and then calls a `confirmDraft` reference captured before the
   // answer landed; reading state there would save the pre-correction draft.
   const draftRef = useRef<ScrapeResult | null>(null);
+  // The local row already written for the draft in flight, so a retry after a
+  // failed server confirm refreshes that row instead of adding a duplicate.
+  const persistedRef = useRef<{ key: string; id: string } | null>(null);
   const [error, setError] = useState<string | null>(null);
 
   const setDraftSync = useCallback((next: ScrapeResult | null) => {
@@ -197,6 +200,7 @@ export function useReceiptScan() {
   // an expense. Offline drafts stay queued for a later explicit action; there
   // is deliberately no confirm mutation here.
   const cancelDraft = useCallback(async (): Promise<void> => {
+    persistedRef.current = null;
     draftRef.current = null;
     setDraft(null);
   }, []);
@@ -243,12 +247,21 @@ export function useReceiptScan() {
           : undefined,
       };
 
+      const draftKey = targetDraftId ? String(targetDraftId) : '__session__';
+      let failed = false;
       try {
         // Write the local expense first so it lands even if the server confirm fails.
         // Callers that already persisted the expense (e.g. Quick Add's manual Save)
         // pass skipLocalAdd to avoid a duplicate write.
         if (!opts?.skipLocalAdd) {
-          await addExpense(entry);
+          const persisted = persistedRef.current?.key === draftKey ? persistedRef.current : null;
+          if (persisted) {
+            // Retry after a failed confirm: refresh the row written earlier.
+            await updateExpense({ ...entry, id: persisted.id });
+          } else {
+            await addExpense(entry);
+            persistedRef.current = { key: draftKey, id: entry.id };
+          }
         }
 
         if (typeof navigator !== 'undefined' && navigator.onLine && targetDraftId) {
@@ -262,13 +275,16 @@ export function useReceiptScan() {
             await updateOfflineDraft(targetDraftId, { confirmed: true });
           }
         }
+        persistedRef.current = null;
       } catch (err: unknown) {
+        failed = true;
         const msg = err instanceof Error ? err.message : String(err);
         setError(msg);
       } finally {
-        // Only an explicit draftId (server-side Tier-1/Tier-2 draft) must not
-        // clear a session draft that happens to be in flight.
-        if (!opts?.draftId) {
+        // F13: a failed confirm keeps the draft (and the local row) so the user
+        // can retry without losing the receipt. Only a successful confirm — or
+        // a caller-supplied server draft — clears the session draft.
+        if (!failed && !opts?.draftId) {
           draftRef.current = null;
           setDraft(null);
         }

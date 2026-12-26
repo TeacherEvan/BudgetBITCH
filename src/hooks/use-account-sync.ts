@@ -349,6 +349,13 @@ export function useAccountSync(): UseAccountSync {
   }, [flushQueue]);
 
   // Pull: apply a newer remote board into local storage.
+  // F12b: a snapshot arriving during an apply is queued and drained after it
+  // (same trailing re-check as the couple board) instead of being dropped.
+  const pendingPullRef = useRef<{
+    boardId: string;
+    updatedAt: number;
+    data: Record<string, { value: unknown; updatedAt: number }>;
+  } | null>(null);
   useEffect(() => {
     if (!boardId || getBoard === undefined) return;
     if (getBoard === null) return; // no remote board yet
@@ -359,29 +366,44 @@ export function useAccountSync(): UseAccountSync {
     };
     if (!remote.data) return;
     if (remote.updatedAt <= lastAppliedAt.current) return;
+
+    pendingPullRef.current = {
+      boardId,
+      updatedAt: remote.updatedAt,
+      data: remote.data,
+    };
     if (applyingRemote.current) return;
 
-    // Honor "Reset all data": never re-inject a shared account board the user
-    // just wiped. The local wipe clears stores, but the Convex board survives;
-    // without this guard the next pull would resurrect the old entries.
-    const resetAt = Number(
-      typeof window !== "undefined"
-        ? localStorage.getItem(RESET_TOMBSTONE_KEY) || "0"
-        : "0"
-    );
-    if (resetAt > 0 && remote.updatedAt <= resetAt) {
-      console.log("[AccountSync] Skipping board pull: board predates last reset.");
-      lastAppliedAt.current = remote.updatedAt;
-      return;
-    }
-
+    const bid = boardId;
     (async () => {
       applyingRemote.current = true;
       try {
         setSyncing(true);
-        await applyRemoteBoard(remote.data as Record<string, { value: unknown; updatedAt: number }>);
-        lastAppliedAt.current = remote.updatedAt;
-        setLastError(null);
+        while (pendingPullRef.current) {
+          const next = pendingPullRef.current;
+          pendingPullRef.current = null;
+          // An account switch mid-drain must not apply the old board's data.
+          if (boardIdRef.current !== bid) break;
+          if (next.updatedAt <= lastAppliedAt.current) continue;
+
+          // Honor "Reset all data": never re-inject a shared account board the
+          // user just wiped. The local wipe clears stores, but the Convex board
+          // survives; without this guard the next pull would resurrect it.
+          const resetAt = Number(
+            typeof window !== "undefined"
+              ? localStorage.getItem(RESET_TOMBSTONE_KEY) || "0"
+              : "0"
+          );
+          if (resetAt > 0 && next.updatedAt <= resetAt) {
+            console.log("[AccountSync] Skipping board pull: board predates last reset.");
+            lastAppliedAt.current = next.updatedAt;
+            continue;
+          }
+
+          await applyRemoteBoard(next.data);
+          lastAppliedAt.current = next.updatedAt;
+          setLastError(null);
+        }
       } catch (e) {
         setLastError(e instanceof Error ? e.message : "Pull failed");
       } finally {

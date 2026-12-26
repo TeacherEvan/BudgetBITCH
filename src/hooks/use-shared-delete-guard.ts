@@ -4,7 +4,13 @@ import { useCallback, useEffect, useState } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../convex/_generated/api';
 
-export type PendingStore = 'expenses' | 'incomes' | 'bills' | 'savingsGoals' | 'debts';
+export type PendingStore =
+  | 'expenses'
+  | 'incomes'
+  | 'bills'
+  | 'savingsGoals'
+  | 'debts'
+  | 'criticalExpenseCommitments';
 
 export interface PendingDelete {
   pendingId: string;

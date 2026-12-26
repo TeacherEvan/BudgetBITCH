@@ -4,6 +4,7 @@ import { useReceiptScan } from './use-receipt-scan';
 
 // Mock the local expense store + id generator so the confirm path can be asserted.
 const mockAddExpense = vi.fn().mockResolvedValue(undefined);
+const mockUpdateExpense = vi.fn().mockResolvedValue(undefined);
 const mockSaveOfflineDraft = vi.fn().mockResolvedValue(undefined);
 const mockGetOfflineDraft = vi.fn().mockResolvedValue(undefined);
 const mockGetAllOfflineDrafts = vi.fn().mockResolvedValue([]);
@@ -11,6 +12,7 @@ const mockUpdateOfflineDraft = vi.fn().mockResolvedValue(undefined);
 const mockDeleteOfflineDraft = vi.fn().mockResolvedValue(undefined);
 vi.mock('@/lib/db/stores/expenses-store', () => ({
   addExpense: (...args: unknown[]) => mockAddExpense(...args),
+  updateExpense: (...args: unknown[]) => mockUpdateExpense(...args),
 }));
 vi.mock('@/lib/db/stores/receipt-drafts-store', () => ({
   saveOfflineDraft: (...args: unknown[]) => mockSaveOfflineDraft(...args),
@@ -164,6 +166,33 @@ describe('useReceiptScan hook', () => {
     expect(result.current.draft).toBeNull();
     const entry = mockMutation.mock.calls[mockMutation.mock.calls.length - 1][0];
     expect(entry).toMatchObject({ overrides: { merchant: 'CHECKERS' } });
+  });
+
+  test('keeps the draft and reuses its local row when the server confirm fails (F13)', async () => {
+    const { result } = renderHook(() => useReceiptScan());
+
+    await act(async () => {
+      await result.current.scanImage({} as HTMLImageElement, 'ZA');
+    });
+
+    mockMutation.mockRejectedValueOnce(new Error('network down'));
+    await act(async () => {
+      await result.current.confirmDraft();
+    });
+
+    expect(result.current.error).toBe('network down');
+    expect(result.current.draft).not.toBeNull();
+    expect(mockAddExpense).toHaveBeenCalledTimes(1);
+
+    // Retry once the network is back: the draft clears and the SAME local row
+    // is refreshed — no duplicate expense.
+    await act(async () => {
+      await result.current.confirmDraft();
+    });
+
+    expect(mockAddExpense).toHaveBeenCalledTimes(1);
+    expect(mockUpdateExpense).toHaveBeenCalledTimes(1);
+    expect(result.current.draft).toBeNull();
   });
 
   test('a stale confirmDraft callback still saves the latest answered total (no lost last answer)', async () => {

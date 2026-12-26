@@ -2,6 +2,7 @@ import type { ExpenseEntry, ExpenseCategory, CriticalExpenseCommitment } from '@
 import { getDB, putWithStamp, putManyWithStamp, generateId } from '../local-db';
 import { logUserAction } from '@/lib/utils/action-logger';
 import { getCurrentMember } from '../current-member';
+import { toISODate } from '@/lib/utils/date';
 
 // Expenses
 export async function addExpense(expense: ExpenseEntry): Promise<void> {
@@ -10,7 +11,8 @@ export async function addExpense(expense: ExpenseEntry): Promise<void> {
   if (!expense.createdByName) expense.createdByName = member ?? 'Personal';
   // Stamp the date of entry (distinct from `date`, the purchase date on the
   // receipt). `??=`-style: a caller-provided value (sync/replay) is preserved.
-  if (!expense.entryDate) expense.entryDate = new Date().toISOString().split('T')[0];
+  // F29: entryDate is a LOCAL calendar date (same clock as `date` everywhere else).
+  if (!expense.entryDate) expense.entryDate = toISODate(new Date());
   await putWithStamp('expenses', expense);
   logUserAction(`Add expense ${expense.category} ${expense.amount} (${expense.merchant || 'n/a'})`);
 }
@@ -22,7 +24,7 @@ export async function addExpense(expense: ExpenseEntry): Promise<void> {
 export async function addExpensesBulk(expenses: ExpenseEntry[]): Promise<void> {
   if (expenses.length === 0) return;
   const member = getCurrentMember() ?? 'Personal';
-  const today = new Date().toISOString().split('T')[0];
+  const today = toISODate(new Date());
 
   const prepared = expenses.map((e) => ({
     ...e,
@@ -78,10 +80,10 @@ export async function repeatExpense(id: string): Promise<ExpenseEntry | null> {
   const clone: ExpenseEntry = {
     ...original,
     id: generateId(),
-    date: new Date().toISOString().split('T')[0],
+    date: toISODate(new Date()),
     // A repeat is a NEW entry made today — never inherit the original's
     // entry date, or the purchase-vs-entry split lies about the clone.
-    entryDate: new Date().toISOString().split('T')[0],
+    entryDate: toISODate(new Date()),
     note: original.note,
     source: 'manual',
     repeatedFrom: original.id,

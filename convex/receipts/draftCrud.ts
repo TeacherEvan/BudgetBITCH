@@ -1,5 +1,5 @@
 import { mutation, query, internalMutation, internalQuery, type MutationCtx } from "../_generated/server";
-import type { Doc } from "../_generated/dataModel";
+import type { Doc, Id } from "../_generated/dataModel";
 import { v, ConvexError, type Infer } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
 
@@ -145,13 +145,31 @@ export const listReceipts = query({
 
     const limit = Math.min(args.limit || 20, 50);
 
-    // The external cursor is a parsedAt timestamp (ms). The `by_user_parsedAt`
-    // index encodes it in the index key, so a single bounded scan can seek
-    // directly past the previous page instead of re-reading the index head.
+    // The external cursor is `${parsedAt}` (legacy) or `${parsedAt}:${_id}`.
+    // The row id tie-break (F24) keeps receipts that share a parsedAt from
+    // being skipped when the page boundary lands inside a same-millisecond
+    // group: with the id we can seek with `lte` and resume right after it.
     let externalCursorTime: number | undefined;
+    let cursorId: Id<"receipts"> | undefined;
     if (args.cursor) {
-      const parsed = Number(args.cursor);
+      const [timePart, idPart] = args.cursor.split(":");
+      const parsed = Number(timePart);
       if (Number.isFinite(parsed)) externalCursorTime = parsed;
+      if (idPart) cursorId = idPart as Id<"receipts">;
+    }
+
+    // Only treat the id as a resumable position when we can see the row it
+    // points at (deleted rows fall back to the legacy strict-`lt` seek).
+    let resumeAfterId: Id<"receipts"> | undefined;
+    if (cursorId && externalCursorTime !== undefined) {
+      const cursorDoc = await ctx.db.get(cursorId);
+      if (
+        cursorDoc &&
+        cursorDoc.userId === userId &&
+        cursorDoc.parsedAt === externalCursorTime
+      ) {
+        resumeAfterId = cursorId;
+      }
     }
 
     const MAX_SCAN = 1000;
@@ -159,8 +177,9 @@ export const listReceipts = query({
       .query("receipts")
       .withIndex("by_user_parsedAt", (q) => {
         const scoped = q.eq("userId", userId);
-        return externalCursorTime === undefined
-          ? scoped
+        if (externalCursorTime === undefined) return scoped;
+        return resumeAfterId !== undefined
+          ? scoped.lte("parsedAt", externalCursorTime)
           : scoped.lt("parsedAt", externalCursorTime);
       })
       .order("desc")
@@ -171,7 +190,15 @@ export const listReceipts = query({
     let scanned = 0;
     let matchedBeyondLimit = false;
 
+    // Skip the already-returned prefix of the index scan (everything up to and
+    // including the cursor row) when resuming from an id cursor.
+    let skippingToCursor = resumeAfterId !== undefined;
     for (const receipt of page) {
+      if (skippingToCursor) {
+        scanned++;
+        if (receipt._id === resumeAfterId) skippingToCursor = false;
+        continue;
+      }
       // P1-C1: dedupe by document id. `_creationTime` is NOT unique and using
       // it as the dedupe key silently dropped receipts parsed in the same ms.
       if (seenIds.has(receipt._id)) continue;
@@ -193,7 +220,8 @@ export const listReceipts = query({
     const truncated = scanned >= MAX_SCAN;
     let nextCursor: string | null = null;
     if (matchedBeyondLimit && !truncated && results.length === limit) {
-      nextCursor = String(results[results.length - 1].parsedAt);
+      const last = results[results.length - 1];
+      nextCursor = `${last.parsedAt}:${last._id}`;
     }
 
     return { receipts: results, nextCursor, scanned, ...(truncated ? { truncated } : {}) };

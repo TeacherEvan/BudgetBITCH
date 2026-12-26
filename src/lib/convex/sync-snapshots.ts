@@ -14,6 +14,7 @@ import {
   notifyBoardChanged,
 } from '@/lib/db/local-db';
 import { calculateNetWorthBaseline } from '@/lib/utils/budget-calculator';
+import { toISODate } from '@/lib/utils/date';
 import type { WizardProfile } from '@/lib/types/budget';
 import { api } from '../../../convex/_generated/api';
 import { getCurrentAccountId } from '@/lib/db/accountStorage';
@@ -102,12 +103,20 @@ export async function gatherSnapshotData(): Promise<GatherResult> {
   const budgets = await getAllBudgets();
   const expensesList = await getExpenses();
   const latestNetWorth = await getLatestNetWorthSnapshot();
-  const today = new Date().toISOString().split('T')[0];
+  // F28: bucket by LOCAL calendar date (the same clock the expense dates use),
+  // not the UTC date — otherwise a snapshot shortly after local midnight lands
+  // in yesterday's (or last month's) bucket.
+  const today = toISODate(new Date());
   const currentMonth = today.slice(0, 7); // 'YYYY-MM'
   const criticalExpense = await getCriticalExpenseCommitment(currentMonth);
 
-  // Calculate income: wizard profile income, or fallback to budget limit for savings, or default 50000
-  const income = profile?.answers?.income || budgets.find((b) => b.category === 'savings')?.monthlyLimit || 50000;
+  // Calculate income: wizard profile income, or fallback to budget limit for
+  // savings, or default 50000. `??` (not `||`) so a legitimate 0 income is not
+  // silently reported as 50000.
+  const income =
+    profile?.answers?.income ??
+    budgets.find((b) => b.category === 'savings')?.monthlyLimit ??
+    50000;
 
   // Calculate expenses: sum of all expenses logged this month
   const currentMonthExpenses = expensesList.filter((e) => e.date && e.date.startsWith(currentMonth));
@@ -234,7 +243,7 @@ export function capBackup(
 }
 
 export async function syncDailySnapshot(): Promise<{ success: boolean; date: string }> {
-  const today = new Date().toISOString().split('T')[0];
+  const today = toISODate(new Date());
   // Single-flight guard: the debounced auto-backup (account-sync-mount) can fire
   // at the same time as a manual "Sync Now" press or wizard completion; drop the
   // second concurrent entry so we don't gather + push the snapshot twice.

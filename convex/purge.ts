@@ -114,6 +114,8 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.boardMemberships += 1;
       if (row.userId !== ownerId) {
@@ -142,6 +144,8 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.invites += 1;
     }
@@ -156,6 +160,8 @@ async function destroyBoard(
       .withIndex("by_board_status", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pendingDeletes += 1;
     }
@@ -186,6 +192,8 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.ledgerEntries += 1;
     }
@@ -295,6 +303,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       const board: Doc<"accountBoards"> | null = await ctx.db
         .query("accountBoards")
         .withIndex("by_boardId", (q) => q.eq("boardId", row.boardId))
@@ -348,6 +358,8 @@ export async function executePurge(
         .withIndex("by_board_status", (q) => q.eq("boardId", board.boardId))
         .take(250);
       for (const row of batch) {
+        // F18: stop inside the batch, not only between 250-row batches.
+        if (await outOfBudget(ctx, state)) break;
         await ctx.db.delete(row._id);
         counts.pendingDeletes += 1;
       }
@@ -376,6 +388,8 @@ export async function executePurge(
           .withIndex("by_board", (q) => q.eq("boardId", board.boardId))
           .take(250);
         for (const row of batch) {
+          // F18: stop inside the batch, not only between 250-row batches.
+          if (await outOfBudget(ctx, state)) break;
           await ctx.db.delete(row._id);
           counts.ledgerEntries += 1;
         }
@@ -395,6 +409,8 @@ export async function executePurge(
       .withIndex("by_fromUser", (q) => q.eq("fromUserId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.invites += 1;
     }
@@ -409,6 +425,8 @@ export async function executePurge(
         )
         .take(250);
       for (const row of batch) {
+        // F18: stop inside the batch, not only between 250-row batches.
+        if (await outOfBudget(ctx, state)) break;
         await ctx.db.delete(row._id);
         counts.invites += 1;
       }
@@ -423,6 +441,8 @@ export async function executePurge(
       .withIndex("by_requestedBy", (q) => q.eq("requestedBy", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pendingDeletes += 1;
     }
@@ -436,6 +456,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pushSubscriptions += 1;
     }
@@ -448,6 +470,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.lineIdentities += 1;
     }
@@ -469,6 +493,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.profiles += 1;
     }

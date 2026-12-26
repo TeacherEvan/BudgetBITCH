@@ -1,3 +1,4 @@
+import { toISODate } from '@/lib/utils/date';
 import { describe, it, expect, beforeEach, vi } from 'vitest';
 import { addExpense, repeatExpense } from './expenses-store';
 import type { ExpenseEntry } from '@/lib/types/budget';
@@ -74,7 +75,7 @@ describe('repeatExpense (Repeat Purchase)', () => {
 
     const clone = await repeatExpense(sample.id);
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = toISODate(new Date());
     // The clone was ENTERED today even though it repeats an old purchase.
     expect(clone!.entryDate).toBe(today);
     // The original is untouched and (pre-existing row) has no entryDate.
@@ -109,7 +110,7 @@ describe('addExpense entryDate stamping', () => {
   it('stamps entryDate with today when the caller does not provide one', async () => {
     await addExpense({ ...base });
 
-    const today = new Date().toISOString().split('T')[0];
+    const today = toISODate(new Date());
     expect(store.get(base.id)!.entryDate).toBe(today);
     // Purchase date is never clobbered by the stamp.
     expect(store.get(base.id)!.date).toBe('2026-08-01');

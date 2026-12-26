@@ -14,7 +14,9 @@ const hoisted = vi.hoisted(() => ({
   deleteFn: vi.fn(async () => ({ success: true })),
   addExpense: vi.fn(async () => {}),
   addExpensesBulk: vi.fn(async () => {}),
-  generateId: () => 'test-expense-id',
+  deleteExpense: vi.fn(async () => {}),
+  boardCurrency: null as string | null,
+  generateIdSeq: 0,
   queryResult: undefined as unknown,
   hapticTrigger: vi.fn(),
   playPaperTearSound: vi.fn(),
@@ -55,10 +57,15 @@ vi.mock('@/lib/audio/sound-fx', () => ({
 vi.mock('@/lib/db/stores/expenses-store', () => ({
   addExpense: hoisted.addExpense,
   addExpensesBulk: hoisted.addExpensesBulk,
+  deleteExpense: hoisted.deleteExpense,
 }));
 
 vi.mock('@/lib/db/local-db', () => ({
-  generateId: hoisted.generateId,
+  generateId: () => `test-expense-id-${++hoisted.generateIdSeq}`,
+}));
+
+vi.mock('@/hooks/use-currency', () => ({
+  useResolvedCurrency: () => hoisted.boardCurrency,
 }));
 
 import { ReceiptDraftsList } from './receipt-drafts-list';
@@ -68,6 +75,7 @@ const {
   deleteFn,
   addExpense,
   addExpensesBulk,
+  deleteExpense,
   hapticTrigger,
   playPaperTearSound,
   playSuccessChime,
@@ -99,6 +107,9 @@ beforeEach(() => {
   hoisted.deleteFn.mockClear();
   hoisted.addExpense.mockClear();
   hoisted.addExpensesBulk.mockClear();
+  hoisted.deleteExpense.mockClear();
+  hoisted.boardCurrency = null;
+  hoisted.generateIdSeq = 0;
   hoisted.hapticTrigger.mockClear();
   hoisted.playPaperTearSound.mockClear();
   hoisted.playSuccessChime.mockClear();
@@ -288,7 +299,9 @@ describe('ReceiptDraftsList', () => {
     });
   });
 
-  it('does not add expenses locally if server confirm fails', async () => {
+  // F42: the local rows are written FIRST, so a failed server confirm can never
+  // lose the receipt. The draft stays listed and the rows stay in the ledger.
+  it('keeps the local expense when the server confirm fails (receipt never lost)', async () => {
     hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
     hoisted.queryResult = { receipts: [draft], nextCursor: null };
     render(<ReceiptDraftsList />);
@@ -299,10 +312,60 @@ describe('ReceiptDraftsList', () => {
       expect(screen.getByText('Network error')).toBeInTheDocument();
     });
 
-    expect(confirmFn).toHaveBeenCalledTimes(1);
-    expect(addExpense).not.toHaveBeenCalled();
-    expect(addExpensesBulk).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(deleteExpense).not.toHaveBeenCalled();
     expect(playSuccessChime).not.toHaveBeenCalled();
+  });
+
+  // F42 retry: a second Save for the same draft replaces its earlier rows
+  // instead of duplicating them.
+  it('replaces its earlier rows on retry after a failed confirm', async () => {
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
+
+    // First attempt wrote ids 1 and 2; the retry deleted them before writing 3 and 4.
+    expect(deleteExpense).toHaveBeenCalledWith('test-expense-id-1');
+    expect(deleteExpense).toHaveBeenCalledWith('test-expense-id-2');
+    expect(addExpensesBulk).toHaveBeenCalledTimes(2);
+    const retryCalls = hoisted.addExpensesBulk.mock.calls as unknown as Array<Array<unknown>>;
+    const retryRows = retryCalls[1]?.[0] as Array<{ id: string }>;
+    expect(retryRows.map((r) => r.id)).toEqual(['test-expense-id-3', 'test-expense-id-4']);
+  });
+
+  // F31: the bot draft's printed currency is converted to the board currency,
+  // with the printed total preserved on the row.
+  it('converts a foreign-currency bot draft to the board currency on save', async () => {
+    hoisted.boardCurrency = 'USD';
+    const euroDraft = { ...draft, currency: 'EUR' };
+    hoisted.queryResult = { receipts: [euroDraft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+
+    await waitFor(() => expect(addExpensesBulk).toHaveBeenCalledTimes(1));
+    const firstCalls = hoisted.addExpensesBulk.mock.calls as unknown as Array<Array<unknown>>;
+    const rows = firstCalls[0]?.[0] as Array<Record<string, unknown>>;
+    // 20 EUR -> 21.70 USD, 10 EUR -> 10.85 USD (EUR=1, USD=1.085 fallback rates)
+    expect(rows[0]).toMatchObject({
+      amount: 21.7,
+      currency: 'USD',
+      originalAmount: 30,
+      originalCurrency: 'EUR',
+    });
+    expect(rows[1]).toMatchObject({ amount: 10.85 });
+    // The server draft keeps its printed values + currency.
+    expect(confirmFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        overrides: expect.objectContaining({ amount: 30, currency: 'EUR' }),
+      }),
+    );
   });
 
   it('blocks synchronous double-clicks via inFlightIdsRef', async () => {
@@ -320,13 +383,15 @@ describe('ReceiptDraftsList', () => {
     fireEvent.click(saveButton);
     fireEvent.click(saveButton);
 
+    await waitFor(() => expect(addExpensesBulk).toHaveBeenCalledTimes(1));
     expect(confirmFn).toHaveBeenCalledTimes(1);
 
     resolveConfirm!({ success: true });
 
     await waitFor(() => {
-      expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+      expect(hapticTrigger).toHaveBeenCalledWith('success');
     });
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
   });
 });
 

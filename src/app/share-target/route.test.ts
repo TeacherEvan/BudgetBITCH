@@ -31,6 +31,25 @@ describe('share-target route (PWA Web Share Target)', () => {
     expect(location).toContain('SCB msg: 150 THB received');
   });
 
+  it('treats an empty "text" as absent and falls back to "url" (F36)', async () => {
+    const fd = new FormData();
+    fd.set('text', '');
+    fd.set('url', 'SCB msg: 150 THB received');
+    const res = await POST(buildPost(fd));
+
+    const location = decodeURIComponent(res.headers.get('location') ?? '');
+    expect(location).toContain('SCB msg: 150 THB received');
+  });
+
+  it('falls back to the manifest "title" param when text and url are empty (F36)', async () => {
+    const fd = new FormData();
+    fd.set('title', 'KBANK 200 baht');
+    const res = await POST(buildPost(fd));
+
+    const location = decodeURIComponent(res.headers.get('location') ?? '');
+    expect(location).toContain('KBANK 200 baht');
+  });
+
   it('encodes safely so the redirect target stays a valid single query param', async () => {
     const fd = new FormData();
     fd.set('text', 'a&b=c?d#e');

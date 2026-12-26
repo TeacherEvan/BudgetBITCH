@@ -329,3 +329,71 @@ describe('Receipt scraper backend API', () => {
     expect(row.amount).toBe(0); // "0" parsed as a number, not left as a string
   });
 });
+
+describe('answer/confirm payload validation (F25)', () => {
+  async function draftFor() {
+    const t = convexTest(schema, modules);
+    const userId = await t.run(async (ctx) => ctx.db.insert('users', { name: 'Val' }));
+    const authedT = t.withIdentity({ subject: userId });
+    const draftId = await authedT.run(async (ctx) =>
+      ctx.db.insert('receipts', {
+        userId,
+        amount: 10,
+        merchant: 'OLD SHOP',
+        category: 'other',
+        parsedAt: Date.now(),
+        geminiModel: 'scraper-bot',
+        imageMimeType: 'application/json',
+        imageSizeBytes: 0,
+        status: 'draft',
+        engine: 'scraper-bot',
+      } as any),
+    );
+    return { authedT, draftId };
+  }
+
+  test('answer rejects non-object answers', async () => {
+    const { authedT, draftId } = await draftFor();
+    await expect(
+      authedT.mutation(api.receipts.answer, { draftId, answers: 'merchant=HACK' as any }),
+    ).rejects.toThrow(/must be an object/);
+  });
+
+  test('answer rejects a nested object value for a known field', async () => {
+    const { authedT, draftId } = await draftFor();
+    await expect(
+      authedT.mutation(api.receipts.answer, {
+        draftId,
+        answers: { merchant: { nested: 'value' } },
+      }),
+    ).rejects.toThrow(/Invalid value/);
+  });
+
+  test('answer ignores unknown keys and truncates long values', async () => {
+    const { authedT, draftId } = await draftFor();
+    const res: any = await authedT.mutation(api.receipts.answer, {
+      draftId,
+      answers: { merchant: 'M'.repeat(500), evilKey: 'x' },
+    });
+    expect(res.fields.merchant.value.length).toBe(200);
+  });
+
+  test('confirm rejects non-array lineItems and clamps line-item fields', async () => {
+    const { authedT, draftId } = await draftFor();
+    await expect(
+      authedT.mutation(api.receipts.confirm, {
+        draftId,
+        overrides: { lineItems: 'not-an-array' },
+      }),
+    ).rejects.toThrow(/lineItems must be an array/);
+
+    await authedT.mutation(api.receipts.confirm, {
+      draftId,
+      overrides: {
+        lineItems: [{ description: 'x'.repeat(500), amount: '12.346', category: 'FOOD' }],
+      },
+    });
+    const row: any = await authedT.run(async (ctx: any) => ctx.db.get(draftId));
+    expect(row.lineItems[0]).toEqual({ description: 'x'.repeat(200), amount: 12.35, category: 'food' });
+  });
+});

@@ -64,7 +64,7 @@ function isMember(ref: NonNullable<BoardMemberRef>, userId: Id<"users">): boolea
   return ref.board.members.includes(userId);
 }
 
-const STORES = ["expenses", "incomes", "bills", "savingsGoals", "debts"] as const;
+const STORES = ["expenses", "incomes", "bills", "savingsGoals", "debts", "criticalExpenseCommitments"] as const;
 type StoreName = (typeof STORES)[number];
 
 /** Apply the delete to the board's serialized data and bump updatedAt. */
@@ -109,6 +109,7 @@ export const requestItemDelete = mutation({
       v.literal("bills"),
       v.literal("savingsGoals"),
       v.literal("debts"),
+      v.literal("criticalExpenseCommitments"),
     ),
     itemId: v.string(),
     itemSnapshot: v.optional(v.any()),

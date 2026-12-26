@@ -472,7 +472,11 @@ export function useQuickAddState(): QuickAddState {
           ? fx.convertedAmount / roundedAmount
           : 1;
       const scaleFx = (n: number) => Math.round(n * fxScale * 100) / 100;
-      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount)?.map(
+      const printedTax =
+        scannedTax.trim() !== '' && Number.isFinite(parseFloat(scannedTax))
+          ? parseFloat(scannedTax)
+          : undefined;
+      const trustedItems = reconcileLineItems(scannedLineItems, roundedAmount, printedTax)?.map(
         (item) => ({ ...item, amount: scaleFx(item.amount) }),
       );
       const savedTax =
@@ -729,10 +733,20 @@ export function useQuickAddState(): QuickAddState {
       });
       workingBlob = preprocessed.processedBlob;
       previewUrl = preprocessed.previewUrl;
+      // F30: a slower earlier scan must not overwrite the newer scan's preview
+      // (or leak its own blob URL) once it is stale.
+      if (seq !== scanSeqRef.current) {
+        if (previewUrl.startsWith('blob:') && typeof URL !== 'undefined') URL.revokeObjectURL(previewUrl);
+        return;
+      }
       setScanPreviewUrl(previewUrl);
     } catch (prepErr) {
       console.warn('Preprocessing failed, falling back to original blob:', prepErr);
       previewUrl = typeof URL !== 'undefined' && URL.createObjectURL ? URL.createObjectURL(blob) : '';
+      if (seq !== scanSeqRef.current) {
+        if (previewUrl.startsWith('blob:') && typeof URL !== 'undefined') URL.revokeObjectURL(previewUrl);
+        return;
+      }
       setScanPreviewUrl(previewUrl);
     }
     if (seq !== scanSeqRef.current) return;
@@ -872,7 +886,10 @@ export function useQuickAddState(): QuickAddState {
       const img = new Image();
       const objectUrl = URL.createObjectURL(workingBlob);
       img.onload = async () => {
-        if (seq !== scanSeqRef.current) return;
+        if (seq !== scanSeqRef.current) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
         try {
           setScanStage('client-ocr');
           await scanImage(img, profile?.locale?.includes('TH') ? 'TH' : profile?.locale?.includes('ZA') ? 'ZA' : undefined);
@@ -901,7 +918,10 @@ export function useQuickAddState(): QuickAddState {
         }
       };
       img.onerror = () => {
-        if (seq !== scanSeqRef.current) return;
+        if (seq !== scanSeqRef.current) {
+          URL.revokeObjectURL(objectUrl);
+          return;
+        }
         setLoading(false);
         setScanStage('idle');
         haptic.trigger('error');

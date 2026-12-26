@@ -4,9 +4,12 @@ import { useMemo, useRef, useState } from 'react';
 import { useQuery, useMutation } from 'convex/react';
 import { api } from '../../../convex/_generated/api';
 import type { Doc } from '../../../convex/_generated/dataModel';
-import { addExpense, addExpensesBulk } from '@/lib/db/stores/expenses-store';
+import { addExpense, addExpensesBulk, deleteExpense } from '@/lib/db/stores/expenses-store';
 import { generateId } from '@/lib/db/local-db';
 import { useHaptic } from '@/hooks/use-haptic';
+import { useResolvedCurrency } from '@/hooks/use-currency';
+import { convertReceiptAmount } from '@/components/dashboard/currency-options';
+import { amountsReconcile } from '@/lib/receipt/map-category';
 import { playPaperTearSound, playSuccessChime } from '@/lib/audio/sound-fx';
 import { Plus, Trash2, CheckCircle2, AlertTriangle } from 'lucide-react';
 
@@ -71,6 +74,7 @@ export function ReceiptDraftsList() {
   const confirm = useMutation(api.receipts.confirm);
   const remove = useMutation(api.receipts.deleteReceipt);
   const haptic = useHaptic();
+  const boardCurrency = useResolvedCurrency();
 
   // Local editable overrides keyed by draft id.
   const [overrides, setOverrides] = useState<
@@ -79,6 +83,10 @@ export function ReceiptDraftsList() {
   const [saving, setSaving] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const inFlightIdsRef = useRef<Set<string>>(new Set());
+  // Draft id → expense row ids already written locally for it. Lets a retry
+  // after a failed server confirm replace its rows instead of duplicating
+  // them, and lets Discard clean them up.
+  const savedRowsRef = useRef<Map<string, string[]>>(new Map());
 
   const drafts = useMemo<DraftRow[]>(
     () => draftsResult?.receipts ?? EMPTY_DRAFTS,
@@ -173,10 +181,7 @@ export function ReceiptDraftsList() {
       ) / 100;
     const totalNum = Math.round((Number(get(d, 'amount')) || 0) * 100) / 100;
     const taxNum = Math.round((Number(get(d, 'tax')) || 0) * 100) / 100;
-    const matchesTotal =
-      totalNum > 0 &&
-      (Math.abs(itemsSum - totalNum) <= 0.05 ||
-        Math.abs(itemsSum + taxNum - totalNum) <= 0.05);
+    const matchesTotal = amountsReconcile(itemsSum, totalNum, taxNum);
 
     return { itemsSum, totalNum, matchesTotal };
   };
@@ -199,7 +204,74 @@ export function ReceiptDraftsList() {
         amount: Number(it.amount) || 0,
       }));
 
-      // Confirm with the server FIRST before committing to local store
+      // F31: the bot draft carries the receipt's printed currency. Convert the
+      // total, line items and tax to the board currency with the same FX factor
+      // as the Quick Add review card, keeping the printed values on the row so
+      // the original receipt amount stays auditable.
+      const fx = convertReceiptAmount(amount, currency, boardCurrency);
+      const savedAmount = fx?.convertedAmount ?? amount;
+      const fxScale =
+        fx?.convertedAmount != null && amount > 0 ? fx.convertedAmount / amount : 1;
+      const scaleFx = (n: number) => Math.round(n * fxScale * 100) / 100;
+      const currencyMeta = boardCurrency
+        ? {
+            currency: boardCurrency,
+            ...(fx
+              ? { originalAmount: fx.originalAmount, originalCurrency: fx.scannedCurrency }
+              : {}),
+          }
+        : {};
+
+      // Itemized expenses: one Expense per line so they show in the Expenses
+      // list and the CSV/Excel export. Fall back to the receipt total when the
+      // bot found no lines.
+      const expenseRows =
+        items.length > 0
+          ? items.map((it) => ({
+              id: generateId(),
+              date,
+              category: it.type as never,
+              merchant: it.title || merchant,
+              amount: scaleFx(it.amount),
+              note: merchant,
+              source: 'receipt' as const,
+              ...currencyMeta,
+            }))
+          : [
+              {
+                id: generateId(),
+                date,
+                category: category as never,
+                merchant,
+                amount: savedAmount,
+                note: undefined,
+                tax: tax !== undefined ? scaleFx(tax) : undefined,
+                source: 'receipt' as const,
+                ...currencyMeta,
+              },
+            ];
+
+      // F42: write the local rows FIRST so a failed server confirm can never
+      // lose the receipt. A retry replaces this draft's earlier rows instead of
+      // duplicating them; Discard removes them.
+      const previousRows = savedRowsRef.current.get(d._id);
+      if (previousRows && previousRows.length > 0) {
+        await Promise.all(previousRows.map((id) => deleteExpense(id).catch(() => undefined)));
+        savedRowsRef.current.delete(d._id);
+      }
+
+      if (expenseRows.length === 1) {
+        await addExpense(expenseRows[0]);
+      } else if (expenseRows.length > 1) {
+        await addExpensesBulk(expenseRows);
+      }
+      savedRowsRef.current.set(
+        d._id,
+        expenseRows.map((row) => row.id),
+      );
+
+      // Confirm the server draft with the receipt's own (printed) values — the
+      // draft row is receipt metadata, not the board-currency ledger entry.
       await confirm({
         draftId: d._id,
         overrides: {
@@ -212,38 +284,7 @@ export function ReceiptDraftsList() {
           items: items.length > 0 ? items : undefined,
         },
       });
-
-      // Itemized expenses: one Expense per line so they show in the Expenses
-      // list and the CSV/Excel export. Fall back to the receipt total when the
-      // bot found no lines.
-      const expenseRows =
-        items.length > 0
-          ? items.map((it) => ({
-              id: generateId(),
-              date,
-              category: it.type as never,
-              merchant: it.title || merchant,
-              amount: it.amount,
-              note: merchant,
-              source: 'receipt' as const,
-            }))
-          : [
-              {
-                id: generateId(),
-                date,
-                category: category as never,
-                merchant,
-                amount,
-                note: undefined,
-                source: 'receipt' as const,
-              },
-            ];
-
-      if (expenseRows.length === 1) {
-        await addExpense(expenseRows[0]);
-      } else if (expenseRows.length > 1) {
-        await addExpensesBulk(expenseRows);
-      }
+      savedRowsRef.current.delete(d._id);
 
       haptic.trigger('success');
       playSuccessChime();
@@ -261,6 +302,13 @@ export function ReceiptDraftsList() {
     setSaving(d._id);
     setError(null);
     try {
+      // If an earlier save attempt wrote local rows but the server confirm
+      // failed, discarding the draft must remove those rows too.
+      const rows = savedRowsRef.current.get(d._id);
+      if (rows && rows.length > 0) {
+        await Promise.all(rows.map((id) => deleteExpense(id).catch(() => undefined)));
+        savedRowsRef.current.delete(d._id);
+      }
       await remove({ receiptId: d._id });
       haptic.trigger('warning');
     } catch (e) {

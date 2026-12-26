@@ -4,6 +4,7 @@
 import { useState, useEffect, useCallback } from 'react';
 import { BOARD_CHANGED_EVENT, type CriticalExpenseCommitment } from '@/lib/types/budget';
 import { getCriticalExpenseCommitment, saveCriticalExpenseCommitment, deleteCriticalExpenseCommitment } from '@/lib/db/local-db';
+import { runSharedDelete } from './use-collection-store';
 
 export function useCriticalExpense() {
   const [commitment, setCommitment] = useState<CriticalExpenseCommitment | null>(null);
@@ -42,7 +43,12 @@ export function useCriticalExpense() {
   }, []);
 
   const clear = useCallback(async () => {
-    await deleteCriticalExpenseCommitment(targetMonth);
+    // Shared boards: deleting a commitment is a two-party delete like any other
+    // financial row — wait for the partner's approval before clearing locally.
+    const deferred = await runSharedDelete('criticalExpenseCommitments', targetMonth, () =>
+      deleteCriticalExpenseCommitment(targetMonth),
+    );
+    if (deferred) return;
     setCommitment(null);
   }, [targetMonth]);
 

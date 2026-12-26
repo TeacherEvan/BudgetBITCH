@@ -223,3 +223,123 @@ describe("linkByCode re-link guards", () => {
     ).rejects.toThrow(/already linked to someone else/);
   });
 });
+
+describe("pushBoard two-party delete enforcement (F1)", () => {
+  test("refuses a client-authored tombstone over a live shared record", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual(["expenses:e1"]);
+
+    const board = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].deleted).not.toBe(true);
+    expect(board.data["expenses:e1"].value.amount).toBe(120);
+  });
+
+  test("the rest of a payload still syncs when one tombstone is refused", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: {
+        "expenses:e1": { value: null, updatedAt: now, deleted: true },
+        "expenses:e2": { value: { id: "e2", amount: 45 }, updatedAt: now },
+      },
+      updatedAt: now,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual(["expenses:e1"]);
+
+    const board = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    expect(board.data["expenses:e1"].value.amount).toBe(120);
+    expect(board.data["expenses:e2"].value.amount).toBe(45);
+  });
+
+  test("partner-approved delete applies, and the echo tombstone is accepted", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: { id: "e1", amount: 120 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+
+    const { pendingId } = (await asUser(aliceId).mutation(
+      api.pendingDeletes.requestItemDelete,
+      { boardId, store: "expenses", itemId: "e1" },
+    )) as any;
+    await asUser(bobId).mutation(api.pendingDeletes.approveItemDelete, { pendingId });
+
+    const afterApprove = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    const tomb = afterApprove.data["expenses:e1"];
+    expect(tomb.deleted).toBe(true);
+
+    const res = (await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:e1": { value: null, updatedAt: tomb.updatedAt, deleted: true } },
+      updatedAt: tomb.updatedAt,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual([]);
+    const afterEcho = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    expect(afterEcho.data["expenses:e1"].deleted).toBe(true);
+  });
+
+  test("a tombstone for a key the server never saw is a harmless no-op, not a rejection", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    const now = Date.now();
+    const res = (await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "expenses:never-synced": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual([]);
+    expect(res.success).toBe(true);
+  });
+
+  test("non-consent-governed stores may still be tombstoned by a push", async () => {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const boardId = await linkAndGetBoard(aliceId, bobId);
+
+    await asUser(aliceId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "netWorthSnapshots:2026-12-01": { value: { date: "2026-12-01", total: 10 }, updatedAt: 1000 } },
+      updatedAt: 1000,
+    });
+    const now = Date.now();
+    const res = (await asUser(bobId).mutation(api.sharedBoards.pushBoard, {
+      boardId,
+      data: { "netWorthSnapshots:2026-12-01": { value: null, updatedAt: now, deleted: true } },
+      updatedAt: now,
+    })) as any;
+    expect(res.rejectedDeletes).toEqual([]);
+    const board = (await asUser(aliceId).query(api.sharedBoards.getBoard, { boardId })) as any;
+    expect(board.data["netWorthSnapshots:2026-12-01"].deleted).toBe(true);
+  });
+});

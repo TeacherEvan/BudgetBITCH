@@ -624,3 +624,85 @@ describe("W3 invite lifecycle hardening", () => {
     expect(afterRemoval).toHaveLength(0);
   });
 });
+
+describe("LINE identity account detach (F6)", () => {
+  async function joinedBoard() {
+    const aliceId = await seedUser(t, "alice");
+    const bobId = await seedUser(t, "bob");
+    const { accountId, boardId } = await createAccount(aliceId, "family", "Fam");
+    await makeProfile(bobId, "BOB12345");
+    await asUser(aliceId).mutation(api.accounts.inviteByCode, {
+      accountId,
+      code: "BOB12345",
+    });
+    const invites = await asUser(bobId).query(api.accounts.listInvites, {});
+    await asUser(bobId).mutation(api.accounts.acceptInvite, {
+      inviteId: invites[0].inviteId,
+    });
+    return { aliceId, bobId, accountId, boardId };
+  }
+
+  test("removeMember clears the removed member's lineUsers.accountId", async () => {
+    const { aliceId, bobId, accountId } = await joinedBoard();
+    const lineId = await t.run(async (ctx: any) =>
+      ctx.db.insert("lineUsers", {
+        lineUserId: "U-bob-line",
+        userId: bobId,
+        accountId,
+        linkedAt: 1,
+      }),
+    );
+
+    await asUser(aliceId).mutation(api.accounts.removeMember, {
+      accountId,
+      userId: bobId,
+    });
+
+    const row = await t.run(async (ctx: any) => ctx.db.get(lineId));
+    expect(row.accountId).toBeUndefined();
+  });
+
+  test("leaveAccount clears the departing member's lineUsers.accountId", async () => {
+    const { bobId, accountId } = await joinedBoard();
+    const lineId = await t.run(async (ctx: any) =>
+      ctx.db.insert("lineUsers", {
+        lineUserId: "U-bob-line",
+        userId: bobId,
+        accountId,
+        linkedAt: 1,
+      }),
+    );
+
+    await asUser(bobId).mutation(api.accounts.leaveAccount, { accountId });
+
+    const row = await t.run(async (ctx: any) => ctx.db.get(lineId));
+    expect(row.accountId).toBeUndefined();
+  });
+
+  test("deleteAccount clears lineUsers.accountId for every member", async () => {
+    const { aliceId, bobId, accountId } = await joinedBoard();
+    const aliceLine = await t.run(async (ctx: any) =>
+      ctx.db.insert("lineUsers", {
+        lineUserId: "U-alice-line",
+        userId: aliceId,
+        accountId,
+        linkedAt: 1,
+      }),
+    );
+    const bobLine = await t.run(async (ctx: any) =>
+      ctx.db.insert("lineUsers", {
+        lineUserId: "U-bob-line",
+        userId: bobId,
+        accountId,
+        linkedAt: 1,
+      }),
+    );
+
+    await asUser(aliceId).mutation(api.accounts.deleteAccount, { accountId });
+
+    const a = await t.run(async (ctx: any) => ctx.db.get(aliceLine));
+    const b = await t.run(async (ctx: any) => ctx.db.get(bobLine));
+    expect(a.accountId).toBeUndefined();
+    expect(b.accountId).toBeUndefined();
+  });
+});

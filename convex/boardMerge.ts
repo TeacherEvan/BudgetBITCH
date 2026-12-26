@@ -71,6 +71,64 @@ export function validateBoardPayload(
 export const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
 
 /**
+ * Stores whose item deletes are governed by two-party consent (see
+ * `convex/pendingDeletes.ts`). A client push may never flip one of these keys
+ * from live to deleted on its own — only `approveItemDelete` (the OTHER board
+ * member) applies that tombstone server-side. The UI delete guard is advisory;
+ * this list is what the push mutations enforce.
+ */
+export const CONSENT_GOVERNED_STORES = [
+  "expenses",
+  "incomes",
+  "bills",
+  "savingsGoals",
+  "debts",
+  "criticalExpenseCommitments",
+] as const;
+
+/**
+ * Remove client-authored tombstones that the consent model forbids.
+ *
+ * A `deleted: true` record is allowed through when:
+ *  - its store is not consent-governed (budgets, netWorthSnapshots), OR
+ *  - the server already holds a tombstone for that key (idempotent echo of an
+ *    approved delete, or a re-push of the state the client pulled), OR
+ *  - the server has never seen that key (a record created and deleted while
+ *    offline before its first sync — there is nothing on the server to
+ *    destroy, and rejecting it would brick every subsequent push).
+ *
+ * Everything else is a unilateral delete of live shared data: it is stripped
+ * and reported, so the rest of the payload still syncs instead of the whole
+ * push failing (or the client queue retrying forever).
+ */
+export function stripUnauthorizedDeletes(
+  existing: Record<string, StoredRecord> | null,
+  incoming: Record<string, StoredRecord>,
+): { allowed: Record<string, StoredRecord>; rejected: string[] } {
+  const allowed: Record<string, StoredRecord> = {};
+  const rejected: string[] = [];
+  for (const [key, rec] of Object.entries(incoming)) {
+    if (rec?.deleted !== true) {
+      allowed[key] = rec;
+      continue;
+    }
+    const colon = key.indexOf(":");
+    const store = colon > 0 ? key.slice(0, colon) : "";
+    if (!(CONSENT_GOVERNED_STORES as readonly string[]).includes(store)) {
+      allowed[key] = rec;
+      continue;
+    }
+    const prev = existing?.[key];
+    if (!prev || prev.deleted === true) {
+      allowed[key] = rec;
+      continue;
+    }
+    rejected.push(key);
+  }
+  return { allowed, rejected };
+}
+
+/**
  * Merge an incoming set of keyed records into the existing board map.
  * Per key, the incoming record wins only when its updatedAt is strictly newer
  * than the stored one; otherwise the stored record is kept. This gives true
@@ -96,6 +154,10 @@ export function mergeRecords(
       Number.isFinite(ts) &&
       ts >= 0
     ) {
+      // Expired tombstones are dropped before merge: a client whose localWrites
+      // map still carries an old delete stamp would otherwise re-add the
+      // tombstone on every push and thrash the board clock.
+      if (v.deleted === true && ts > 0 && now - ts > TOMBSTONE_TTL_MS) continue;
       // P2-C2: clamp beyond now + 5 minutes so a hostile future key cannot
       // lock LWW comparisons forever.
       cleanIncoming[k] = ts > now + MAX_FUTURE_SKEW_MS

@@ -9,6 +9,7 @@ import {
   MAX_MEMBERS,
 } from "./types";
 import {
+  clearLineAccountLinks,
   ensureProfileDoc,
 } from "./helpers";
 
@@ -414,6 +415,9 @@ export const removeMember = mutation({
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, target);
 
+    // F6: stop attributing future LINE receipts to an account they left.
+    await clearLineAccountLinks(ctx, target, args.accountId);
+
     const board = await ctx.db
       .query("accountBoards")
       .withIndex("by_boardId", (q) => q.eq("boardId", acc.boardId!))
@@ -467,6 +471,9 @@ export const leaveAccount = mutation({
 
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, userId);
+
+    // F6: stop attributing future LINE receipts to an account they left.
+    await clearLineAccountLinks(ctx, userId, args.accountId);
 
     const board = await ctx.db
       .query("accountBoards")
