@@ -314,3 +314,32 @@ All 8 findings from the independent read-only review (`agy-review.out`, `VERDICT
 | `npm test` | `Test Files  150 passed (150)` / `Tests  933 passed (933)` (`Duration  96.72s`) |
 | `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  316 passed (316)` (`Duration  7.33s`) |
 | `npm run build` | `✓ Compiled successfully in 2.3s` / `✓ Finished TypeScript in 18.3s` / `✓ Generating static pages using 3 workers (19/19) in 455ms` |
+
+---
+
+## Pass 5 — second review findings closed
+
+Remediation for the 4 findings returned by the second read-only review (`agy-review2.out`, `VERDICT: FIX FIRST`), committed on `fix/audit-pass2-2026-12-26` at `b88f5b4`.
+
+| Finding | Fix | Tests |
+| :--- | :--- | :--- |
+| **#1 [P2]** `ReceiptDraftsList` `bb:draftSavedRows:v1` cross-account/sign-out leakage, dropped cleanup IDs, stripped `entryDate`, stale/unpruned entries | `src/lib/db/data-owner.ts`: added `bb:draftSavedRows:v1` to `PER_USER_LOCALSTORAGE_KEYS`. `src/lib/db/stores/expenses-store.ts`: exported `getExpense(id)`. `src/components/receipt/receipt-drafts-list.tsx`: scoped `bb:draftSavedRows:v1` by active `accountId` (`accountId -> draftId -> string[]`, skipping legacy unscoped arrays); re-read `localStorage` before every mutation; used `Promise.allSettled` in both `handleDiscard` and `handleSave` excess-row cleanup so rejected IDs remain persisted for retry (and `confirm`/`remove` are withheld until cleanup succeeds); read existing reused rows via `getExpense` to preserve `entryDate`/`createdByName`/`createdBy` with one consistent `entryDate` (falling back to `toISODate(new Date())`) across all rows written for the draft; added pruning `useEffect` before early returns guarded by `!draftsResult.nextCursor && !draftsResult.truncated`. | `src/lib/db/data-owner.test.ts`, `src/lib/db/stores/expenses-store.test.ts`, `src/components/receipt/receipt-drafts-list.test.tsx` (cross-account Save/Discard isolation, failed Discard & excess-row cleanup retention/retry, `entryDate`/`createdByName` preservation + missing-row fallback, guarded pruning) |
+| **#2 [P2]** `validateAnswers` coerces currency-formatted/blank totals to `0` and silently drops padded/non-ISO dates | `convex/receipts/scrapeBot.ts`: added `parseAnswerAmount` (trims, strips leading/trailing currency symbols/codes and thousands separators, supports dot/space/European formats, returns `null` on blank/negative/non-numeric so extracted `amount`/`tax` are never overwritten with `0`); trimmed `date` answers, normalized slash/dash/month-name candidates via `parseDate` from `convex/lib/receipt/currency.ts` with receipt/answer `currencyHint`, and threw `ConvexError` on non-empty invalid dates. | `convex/receipts-scrape.test.ts` (currency/thousands parsing, blank/non-numeric/negative omission preserving extracted values, ISO trim + slash/dash normalization with locale hint, `ConvexError` on invalid dates in both `answer` and `syncOfflineDraft`) |
+| **#3 [P3]** `rollupCategoryActuals` drops tax when `0 < tax <= tolerance` | `src/modules/budgeting/line-item-rollup.ts`: also attribute `expense.amount - itemsSum` to `expense.category` when `tax > 0 && Math.abs(itemsSum + tax - expense.amount) < Math.abs(itemsSum - expense.amount)`, keeping no-tax rounding drift intact and never double-counting VAT-inclusive receipts where `itemsSum === expense.amount`. | `src/modules/budgeting/line-item-rollup.test.ts` (`$95` food + `$5` other + `$0.50` tax → `$100.50`; VAT-inclusive `$60` + `$40` with `tax: 13.04`, `amount: 100` → `$100`) |
+| **#4 [P3]** `useAccountSync` pull drain exits `while` loop on error, stranding switched board | `src/hooks/use-account-sync.ts`: moved `try / catch` inside `while (pendingPullRef.current)` and guarded `setLastError` (and `setLastError(null)`) with `boardIdRef.current === next.boardId`. | `src/hooks/use-account-sync.test.tsx` (rejected old-board `applyRemoteBoard` still drains new board without leaking `lastError`; active-board rejection sets `lastError`) |
+
+### Pass 5 verification (record of truth — GitHub Actions is billing-locked)
+
+| Gate | Exact Result |
+| :--- | :--- |
+| `npm run lint` | `✖ 15 problems (0 errors, 15 warnings)` |
+| `npm run typecheck` | exit 0 (`tsc --noEmit`) |
+| `node scripts/check-idb-stores.mjs` | `[idb-schema-guard] OK: all 9 USER_DATA_STORES entries have a createObjectStore() call in upgrade().` |
+| `node scripts/check-csp-hosts.mjs` | `[csp-host-guard] OK: 5 literal host(s) across 276 source files are all allowed by connect-src/script-src (api.frankfurter.dev, cdn.jsdelivr.net, nominatim.openstreetmap.org, static.line-systems.com, tessdata.projectnaptha.com).` |
+| `node scripts/check-stale-bug-comments.mjs` | `✅ No stale bug comments in 250 test file(s).` |
+| `node scripts/check-convex-imports.mjs` | `✅ Convex import guard: all relative imports resolve.` |
+| `TZ=UTC` focused client tests | `Test Files  5 passed (5)` / `Tests  61 passed (61)` (`Duration  8.64s`) |
+| `TZ=UTC` focused Convex tests | `Test Files  1 passed (1)` / `Tests  20 passed (20)` (`Duration  855ms`) |
+| `npm test` | `Test Files  150 passed (150)` / `Tests  946 passed (946)` (`Duration  123.07s`) |
+| `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  319 passed (319)` (`Duration  10.37s`) |
+| `npm run build` | `✓ Compiled successfully in 5.9s` / `✓ Finished TypeScript in 19.9s` / `✓ Generating static pages using 3 workers (19/19) in 417ms` |
