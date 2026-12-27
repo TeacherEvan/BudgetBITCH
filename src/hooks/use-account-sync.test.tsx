@@ -41,6 +41,13 @@ const serializeGate = vi.hoisted(() => ({
   release: null as (() => void) | null,
 }));
 
+const applyGate = vi.hoisted(() => ({
+  armed: false,
+  started: false,
+  release: null as (() => void) | null,
+  reject: null as ((err: Error) => void) | null,
+}));
+
 vi.mock('@/lib/db/local-db', async (importOriginal) => {
   const actual = await importOriginal<typeof import('@/lib/db/local-db')>();
   return {
@@ -54,6 +61,19 @@ vi.mock('@/lib/db/local-db', async (importOriginal) => {
         });
       }
       return actual.serializeBoardForSync();
+    },
+    applyRemoteBoard: async (
+      map: Parameters<typeof actual.applyRemoteBoard>[0],
+    ) => {
+      if (applyGate.armed) {
+        applyGate.armed = false;
+        applyGate.started = true;
+        await new Promise<void>((resolve, reject) => {
+          applyGate.release = resolve;
+          applyGate.reject = reject;
+        });
+      }
+      return actual.applyRemoteBoard(map);
     },
   };
 });
@@ -70,6 +90,14 @@ vi.mock('convex/react', () => ({
     if (args && typeof args === 'object' && Object.keys(args).length === 0) {
       return myAccountsResult;
     }
+    const boardId =
+      args && typeof args === 'object' && 'boardId' in args
+        ? String((args as { boardId?: unknown }).boardId ?? '')
+        : '';
+    const byBoard = queryResults.boardsById as Record<string, unknown> | undefined;
+    if (byBoard && boardId in byBoard) {
+      return byBoard[boardId] ?? null;
+    }
     return queryResults.getBoard ?? null;
   },
 }));
@@ -77,7 +105,7 @@ vi.mock('convex/react', () => ({
 import { useAccountSync } from './use-account-sync';
 
 function HookProbe() {
-  const { boardId, loading } = useAccountSync();
+  const { boardId, loading, lastError } = useAccountSync();
   // Expose resolution state so tests can waitFor boardId to settle BEFORE
   // dispatching an edit. Dispatching while boardId is still null schedules a
   // push that the boardId-change reset effect then cancels (real race that
@@ -87,6 +115,7 @@ function HookProbe() {
       data-testid="probe"
       data-board-id={boardId ?? ''}
       data-loading={loading ? '1' : '0'}
+      data-last-error={lastError ?? ''}
     />
   );
 }
@@ -149,6 +178,10 @@ beforeEach(async () => {
   serializeGate.armed = false;
   serializeGate.started = false;
   serializeGate.release = null;
+  applyGate.armed = false;
+  applyGate.started = false;
+  applyGate.release = null;
+  applyGate.reject = null;
   await clearAllData();
   localStorage.clear();
   // Seed the active account as a shared account with a boardId.
@@ -461,5 +494,181 @@ describe('useAccountSync', () => {
     expect(pushBoard).not.toHaveBeenCalledWith(
       expect.objectContaining({ boardId: 'board_family' }),
     );
+  });
+
+  it('guards regression (F12b): switch while applyRemoteBoard is in flight applies the new board and does not poison lastAppliedAt', async () => {
+    const boardATs = 5_000_000;
+    const boardBTs1 = 1_000_000;
+    const boardBTs2 = 2_000_000;
+
+    queryResults = {
+      boardsById: {
+        board_family: {
+          boardId: 'board_family',
+          updatedAt: boardATs,
+          data: {
+            'expenses:exp-a': {
+              value: { ...makeExpense('exp-a', 111) },
+              updatedAt: boardATs,
+            },
+          },
+        } as FixtureBoard,
+        board_another: {
+          boardId: 'board_another',
+          updatedAt: boardBTs1,
+          data: {
+            'expenses:exp-b': {
+              value: { ...makeExpense('exp-b', 777) },
+              updatedAt: boardBTs1,
+            },
+          },
+        } as FixtureBoard,
+      },
+    };
+
+    applyGate.armed = true;
+    const result = render(<HookProbe />);
+    await waitFor(() => expect(applyGate.started).toBe(true), { timeout: 4000 });
+
+    // Switch to board_another while board_family's applyRemoteBoard is still paused.
+    await act(async () => {
+      await saveLocalAccount({
+        accountId: 'another_account',
+        umbrella: 'family',
+        name: 'Another Family',
+        boardId: 'board_another',
+        inviteCode: null,
+        role: 'owner',
+        hasLocalData: true,
+      });
+      await setCurrentAccountId('another_account');
+      window.dispatchEvent(new CustomEvent(BOARD_CHANGED_EVENT, { detail: { source: 'switch' } }));
+    });
+    await waitForBoard(result, 'board_another');
+
+    // Release board_family's paused apply — it must NOT overwrite board_another's lastAppliedAt.
+    await act(async () => {
+      applyGate.release?.();
+    });
+
+    await waitFor(async () => {
+      const local = await getExpenses();
+      expect(local.find((e) => e.id === 'exp-b')?.amount).toBe(777);
+    }, { timeout: 4000 });
+
+    // A follow-up board_another update still BELOW boardATs (2M < 5M) must apply.
+    await act(async () => {
+      queryResults = {
+        boardsById: {
+          ...(queryResults.boardsById as Record<string, unknown>),
+          board_another: {
+            boardId: 'board_another',
+            updatedAt: boardBTs2,
+            data: {
+              'expenses:exp-b': {
+                value: { ...makeExpense('exp-b', 888) },
+                updatedAt: boardBTs2,
+              },
+            },
+          } as FixtureBoard,
+        },
+      };
+      result.rerender(<HookProbe />);
+    });
+
+    await waitFor(async () => {
+      const local = await getExpenses();
+      expect(local.find((e) => e.id === 'exp-b')?.amount).toBe(888);
+    }, { timeout: 4000 });
+  });
+
+  it('guards regression: failing applyRemoteBoard for an old board does not strand a switched board or leak lastError', async () => {
+    const boardATs = 5_000_000;
+    const boardBTs = 2_000_000;
+
+    queryResults = {
+      boardsById: {
+        board_family: {
+          boardId: 'board_family',
+          updatedAt: boardATs,
+          data: {
+            'expenses:exp-a': {
+              value: { ...makeExpense('exp-a', 111) },
+              updatedAt: boardATs,
+            },
+          },
+        } as FixtureBoard,
+        board_another: {
+          boardId: 'board_another',
+          updatedAt: boardBTs,
+          data: {
+            'expenses:exp-b': {
+              value: { ...makeExpense('exp-b', 777) },
+              updatedAt: boardBTs,
+            },
+          },
+        } as FixtureBoard,
+      },
+    };
+
+    applyGate.armed = true;
+    const result = render(<HookProbe />);
+    await waitFor(() => expect(applyGate.started).toBe(true), { timeout: 4000 });
+
+    await act(async () => {
+      await saveLocalAccount({
+        accountId: 'another_account',
+        umbrella: 'family',
+        name: 'Another Family',
+        boardId: 'board_another',
+        inviteCode: null,
+        role: 'owner',
+        hasLocalData: true,
+      });
+      await setCurrentAccountId('another_account');
+      window.dispatchEvent(new CustomEvent(BOARD_CHANGED_EVENT, { detail: { source: 'switch' } }));
+    });
+    await waitForBoard(result, 'board_another');
+
+    await act(async () => {
+      applyGate.reject?.(new Error('Old board IDB failure'));
+    });
+
+    await waitFor(async () => {
+      const local = await getExpenses();
+      expect(local.find((e) => e.id === 'exp-b')?.amount).toBe(777);
+    }, { timeout: 4000 });
+    expect(result.getByTestId('probe').getAttribute('data-last-error')).toBe('');
+  });
+
+  it('sets lastError when applyRemoteBoard fails for the currently active board', async () => {
+    queryResults = {
+      boardsById: {
+        board_family: {
+          boardId: 'board_family',
+          updatedAt: 5_000_000,
+          data: {
+            'expenses:exp-a': {
+              value: { ...makeExpense('exp-a', 111) },
+              updatedAt: 5_000_000,
+            },
+          },
+        } as FixtureBoard,
+      },
+    };
+
+    applyGate.armed = true;
+    const result = render(<HookProbe />);
+    await waitFor(() => expect(applyGate.started).toBe(true), { timeout: 4000 });
+
+    await act(async () => {
+      applyGate.reject?.(new Error('Active board IDB failure'));
+    });
+
+    await waitFor(() => {
+      expect(result.getByTestId('probe').getAttribute('data-last-error')).toBe(
+        'Active board IDB failure',
+      );
+    }, { timeout: 4000 });
   });
 });

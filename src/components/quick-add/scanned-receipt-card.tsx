@@ -10,6 +10,7 @@ import { useHaptic } from '@/hooks/use-haptic';
 import { playPaperTearSound } from '@/lib/audio/sound-fx';
 import type { CurrencyCode } from '@/lib/utils/currency';
 import { convertReceiptAmount } from '@/components/dashboard/currency-options';
+import { amountsReconcile } from '@/lib/receipt/map-category';
 
 type LineItemField = 'description' | 'amount' | 'qty';
 
@@ -124,10 +125,7 @@ export function ScannedReceiptCard({
       ) / 100;
     const totalNum = Math.round((parseFloat(amount) || 0) * 100) / 100;
     const taxNum = Math.round((parseFloat(tax) || 0) * 100) / 100;
-    const matchesTotal =
-      totalNum > 0 &&
-      (Math.abs(itemsSum - totalNum) <= 0.05 ||
-        Math.abs(itemsSum + taxNum - totalNum) <= 0.05);
+    const matchesTotal = amountsReconcile(itemsSum, totalNum, taxNum);
     return { itemsSum, totalNum, matchesTotal };
   }, [lineItems, amount, tax]);
 

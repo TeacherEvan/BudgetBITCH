@@ -19,8 +19,16 @@ export async function POST(request: NextRequest) {
     // Both urlencoded and multipart share posts are parsed by formData(); the
     // original content-type branch was redundant and both paths did the same.
     const params = await request.formData();
-    const raw = params.get('text') ?? params.get('url');
-    text = typeof raw === 'string' ? raw.slice(0, MAX_SHARED_TEXT_LENGTH) : '';
+    // F36: an empty `text` part must fall through to `url`, and the manifest
+    // also declares `title` — take the first non-empty STRING among the three
+    // (a File part is never a valid shared text value).
+    for (const key of ['text', 'url', 'title']) {
+      const value = params.get(key);
+      if (typeof value === 'string' && value.trim()) {
+        text = value.slice(0, MAX_SHARED_TEXT_LENGTH);
+        break;
+      }
+    }
   } catch {
     text = '';
   }

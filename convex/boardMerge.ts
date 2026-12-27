@@ -38,6 +38,11 @@ function canonicalValue(value: unknown): string {
   return `{${Object.keys(obj).sort().map((k) => `${JSON.stringify(k)}:${canonicalValue(obj[k])}`).join(",")}}`;
 }
 
+/** True when a record acts as a deletion/tombstone on the wire. */
+function isDeletionRecord(rec: StoredRecord | undefined | null): boolean {
+  return rec?.deleted === true || rec?.value === null || rec?.value === undefined;
+}
+
 export function validateBoardPayload(
   incoming: Record<string, StoredRecord>,
 ): string[] {
@@ -53,7 +58,11 @@ export function validateBoardPayload(
       invalid.push(key);
       continue;
     }
-    const ts = rec?.updatedAt;
+    if (!rec || typeof rec !== "object" || rec.value === undefined) {
+      invalid.push(key);
+      continue;
+    }
+    const ts = rec.updatedAt;
     // Future timestamps are clamped by `mergeRecords` (and by the push
     // mutations) rather than rejected here: callers legitimately submit a
     // slightly-ahead clock and clamping preserves the record.
@@ -69,6 +78,64 @@ export function validateBoardPayload(
  * observe deletions before the tombstone is garbage-collected from the board map.
  */
 export const TOMBSTONE_TTL_MS = 30 * 24 * 60 * 60 * 1000;
+
+/**
+ * Stores whose item deletes are governed by two-party consent (see
+ * `convex/pendingDeletes.ts`). A client push may never flip one of these keys
+ * from live to deleted on its own — only `approveItemDelete` (the OTHER board
+ * member) applies that tombstone server-side. The UI delete guard is advisory;
+ * this list is what the push mutations enforce.
+ */
+export const CONSENT_GOVERNED_STORES = [
+  "expenses",
+  "incomes",
+  "bills",
+  "savingsGoals",
+  "debts",
+  "criticalExpenseCommitments",
+] as const;
+
+/**
+ * Remove client-authored tombstones that the consent model forbids.
+ *
+ * A `deleted: true` record is allowed through when:
+ *  - its store is not consent-governed (budgets, netWorthSnapshots), OR
+ *  - the server already holds a tombstone for that key (idempotent echo of an
+ *    approved delete, or a re-push of the state the client pulled), OR
+ *  - the server has never seen that key (a record created and deleted while
+ *    offline before its first sync — there is nothing on the server to
+ *    destroy, and rejecting it would brick every subsequent push).
+ *
+ * Everything else is a unilateral delete of live shared data: it is stripped
+ * and reported, so the rest of the payload still syncs instead of the whole
+ * push failing (or the client queue retrying forever).
+ */
+export function stripUnauthorizedDeletes(
+  existing: Record<string, StoredRecord> | null,
+  incoming: Record<string, StoredRecord>,
+): { allowed: Record<string, StoredRecord>; rejected: string[] } {
+  const allowed: Record<string, StoredRecord> = {};
+  const rejected: string[] = [];
+  for (const [key, rec] of Object.entries(incoming)) {
+    if (!isDeletionRecord(rec)) {
+      allowed[key] = rec;
+      continue;
+    }
+    const colon = key.indexOf(":");
+    const store = colon > 0 ? key.slice(0, colon) : "";
+    if (!(CONSENT_GOVERNED_STORES as readonly string[]).includes(store)) {
+      allowed[key] = rec;
+      continue;
+    }
+    const prev = existing?.[key];
+    if (!prev || isDeletionRecord(prev)) {
+      allowed[key] = rec;
+      continue;
+    }
+    rejected.push(key);
+  }
+  return { allowed, rejected };
+}
 
 /**
  * Merge an incoming set of keyed records into the existing board map.
@@ -96,6 +163,10 @@ export function mergeRecords(
       Number.isFinite(ts) &&
       ts >= 0
     ) {
+      // Expired tombstones are dropped before merge: a client whose localWrites
+      // map still carries an old delete stamp would otherwise re-add the
+      // tombstone on every push and thrash the board clock.
+      if ((v.deleted === true || v.value === null) && ts > 0 && now - ts > TOMBSTONE_TTL_MS) continue;
       // P2-C2: clamp beyond now + 5 minutes so a hostile future key cannot
       // lock LWW comparisons forever.
       cleanIncoming[k] = ts > now + MAX_FUTURE_SKEW_MS
@@ -126,7 +197,7 @@ export function mergeRecords(
   // Evict tombstones older than TOMBSTONE_TTL_MS (30 days)
   for (const [key, rec] of Object.entries(base)) {
     if (
-      rec.deleted === true &&
+      (rec.deleted === true || rec.value === null) &&
       rec.updatedAt > 0 &&
       now - rec.updatedAt > TOMBSTONE_TTL_MS
     ) {

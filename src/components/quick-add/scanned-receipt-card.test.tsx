@@ -103,4 +103,63 @@ describe('ScannedReceiptCard — editable line items', () => {
     expect(screen.getByTestId('scanned-line-item-amount-0')).toHaveValue('12.50');
     expect(document.activeElement).toBe(screen.getByTestId('scanned-line-item-amount-0'));
   });
+
+  it('uses shared amountsReconcile for tax-inclusive receipts and tolerance boundaries', () => {
+    const baseProps = {
+      loading: false,
+      merchant: 'Market',
+      category: 'food' as ExpenseCategory,
+      date: '2026-11-23',
+      repeatCandidate: undefined,
+      onAmountChange: NOOP,
+      onMerchantChange: NOOP,
+      onCategoryChange: NOOP,
+      onDateChange: NOOP,
+      onTaxChange: NOOP,
+      onUpdateLineItem: NOOP,
+      onSave: NOOP,
+      onRepeat: NOOP,
+    };
+
+    const { rerender } = render(
+      <ScannedReceiptCard
+        {...baseProps}
+        amount="115.00"
+        tax="15.00"
+        lineItems={[
+          { description: 'Food', amount: 50, category: 'food' },
+          { description: 'Game', amount: 50, category: 'entertainment' },
+        ]}
+      />,
+    );
+    expect(screen.getByTestId('line-items-reconciliation-badge')).toHaveTextContent(
+      'Reconciled (100.00)',
+    );
+
+    // $200 receipt with $199 items (diff 1.00 <= 1% tolerance of 2.00) reconciles.
+    rerender(
+      <ScannedReceiptCard
+        {...baseProps}
+        amount="200.00"
+        tax="0"
+        lineItems={[{ description: 'Bulk', amount: 199, category: 'food' }]}
+      />,
+    );
+    expect(screen.getByTestId('line-items-reconciliation-badge')).toHaveTextContent(
+      'Reconciled (199.00)',
+    );
+
+    // $2.00 receipt with $1.96 items (diff 0.04 > max(0.02, 0.02)) flags mismatch.
+    rerender(
+      <ScannedReceiptCard
+        {...baseProps}
+        amount="2.00"
+        tax="0"
+        lineItems={[{ description: 'Gum', amount: 1.96, category: 'food' }]}
+      />,
+    );
+    expect(screen.getByTestId('line-items-reconciliation-badge')).toHaveTextContent(
+      'Items 1.96 / 2.00',
+    );
+  });
 });

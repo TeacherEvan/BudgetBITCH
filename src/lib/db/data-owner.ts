@@ -19,6 +19,7 @@ const PER_USER_LOCALSTORAGE_KEYS = [
   "budgetbitch:boardQueue",
   "bb:vicinityNewsCache",
   "budgetbitch:lastSync",
+  "bb:draftSavedRows:v1",
 ];
 
 export type ClaimResult = "claimed" | "unchanged" | "switched";

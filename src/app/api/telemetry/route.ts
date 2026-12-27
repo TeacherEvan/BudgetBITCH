@@ -59,11 +59,29 @@ const Batch = z.object({
 type RateState = { count: number; resetAt: number };
 const rateState = new Map<string, RateState>();
 
+// Hard cap on live rate-limit keys. A client can rotate `sessionId` freely, so
+// the map must be bounded independently of the key it is handed.
+const MAX_RATE_KEYS = 5000;
+
+function firstIp(header: string | null): string | undefined {
+  const value = header?.split(",")[0]?.trim();
+  return value ? value : undefined;
+}
+
 function rateKey(req: NextRequest, data: z.infer<typeof Batch>): string {
+  // F35: prefer server-observed network identity headers in reliability order,
+  // then per-session id BEFORE Origin so missing IP headers do not collapse
+  // every user into one shared Origin bucket.
+  const ip =
+    firstIp(req.headers.get("x-vercel-forwarded-for")) ??
+    firstIp(req.headers.get("x-real-ip")) ??
+    firstIp(req.headers.get("x-forwarded-for"));
+  if (ip) return `ip:${ip}`;
   const sessionId = data.logs?.[0]?.sessionId ?? data.metrics?.[0]?.sessionId;
   if (sessionId) return `session:${sessionId}`;
-  const origin = req.headers.get("origin") ?? req.headers.get("x-forwarded-for");
-  return `origin:${origin ?? "anonymous"}`;
+  const origin = req.headers.get("origin")?.trim();
+  if (origin) return `origin:${origin}`;
+  return "origin:anonymous";
 }
 
 function isRateLimited(key: string): boolean {
@@ -71,8 +89,15 @@ function isRateLimited(key: string): boolean {
   const state = rateState.get(key);
   if (!state || now >= state.resetAt) {
     // Opportunistic cleanup keeps the map from growing without bound.
-    if (rateState.size > 1000) {
+    if (rateState.size >= MAX_RATE_KEYS) {
       for (const [k, v] of rateState) if (now >= v.resetAt) rateState.delete(k);
+      // Still at the cap (all entries fresh): evict the oldest keys (Map keeps
+      // insertion order) so a rotating client cannot grow the map forever.
+      while (rateState.size >= MAX_RATE_KEYS) {
+        const oldest = rateState.keys().next().value;
+        if (oldest === undefined) break;
+        rateState.delete(oldest);
+      }
     }
     rateState.set(key, { count: 1, resetAt: now + RATE_WINDOW_MS });
     return false;

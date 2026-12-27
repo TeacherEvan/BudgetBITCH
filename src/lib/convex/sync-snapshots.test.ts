@@ -1,4 +1,5 @@
 // lib/convex/sync-snapshots.test.ts
+import { toISODate } from '@/lib/utils/date';
 import { readFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { describe, it, expect, vi, beforeEach } from 'vitest';
@@ -143,7 +144,7 @@ describe('gatherSnapshotData (C3 dedup)', () => {
     mocked.getExpenses.mockResolvedValue([
       {
         id: '1',
-        date: new Date().toISOString().slice(0, 7) + '-05',
+        date: toISODate(new Date()).slice(0, 7) + '-05',
         category: 'food',
         merchant: 'test',
         amount: 10000,

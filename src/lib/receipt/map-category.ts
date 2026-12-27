@@ -60,12 +60,31 @@ export function mapCategory(cat: string | undefined | null): ExpenseCategory {
 export function reconcileLineItems<T extends { amount: number }>(
   items: T[] | undefined | null,
   total: number,
+  tax?: number,
 ): T[] | undefined {
   if (!Array.isArray(items) || items.length === 0) return undefined;
   if (!Number.isFinite(total) || total <= 0) return undefined;
 
   const sum = items.reduce((acc, item) => acc + (Number(item.amount) || 0), 0);
-  const tolerance = Math.max(0.02, Math.abs(total) * 0.01);
 
-  return Math.abs(sum - total) <= tolerance ? items : undefined;
+  return amountsReconcile(sum, total, tax) ? items : undefined;
+}
+
+/**
+ * F26: single reconciliation predicate shared by the scan save path, the
+ * receipt card badge and the ledger roll-up. A line-item set reconciles when
+ * its sum matches the total, or — for tax-inclusive printed totals — when the
+ * sum plus the printed tax matches. Tolerance: larger of 0.02 absolute or 1%
+ * of the total.
+ */
+export function amountsReconcile(itemsSum: number, total: number, tax?: number): boolean {
+  if (!Number.isFinite(total) || total <= 0) return false;
+  const tolerance = Math.max(0.02, Math.abs(total) * 0.01);
+  if (Math.abs(itemsSum - total) <= tolerance) return true;
+  return (
+    typeof tax === 'number' &&
+    Number.isFinite(tax) &&
+    tax > 0 &&
+    Math.abs(itemsSum + tax - total) <= tolerance
+  );
 }

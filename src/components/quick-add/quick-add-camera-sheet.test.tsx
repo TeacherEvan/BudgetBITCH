@@ -434,4 +434,106 @@ describe('QuickAddCameraSheet component', () => {
     expect(screen.getByText(/Extracting merchant & line items/i)).toBeInTheDocument();
     expect(screen.getByText('60%')).toBeInTheDocument();
   });
+
+  // F38: live camera dialog handles Escape-to-close, focus containment, and focus restore.
+  test('closes live camera dialog, stops tracks, and restores focus on Escape (F38)', async () => {
+    const stopTrackMock = vi.fn();
+    const mockStream = {
+      getTracks: () => [{ stop: stopTrackMock } as unknown as MediaStreamTrack],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn().mockResolvedValue(mockStream) },
+      configurable: true,
+      writable: true,
+    });
+
+    render(
+      <QuickAddCameraSheet
+        loading={false}
+        triggerCamera={vi.fn()}
+        handleFileChange={vi.fn()}
+        fileInputRef={createRef<HTMLInputElement>()}
+        cameraLabel="Scan Receipt"
+      />
+    );
+
+    const triggerBtn = screen.getByRole('button', { name: /scan receipt/i });
+    triggerBtn.focus();
+    fireEvent.click(triggerBtn);
+
+    await waitFor(() => {
+      expect(screen.getByTestId('live-camera-viewfinder')).toBeInTheDocument();
+    });
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+
+    await waitFor(() => {
+      expect(screen.queryByTestId('live-camera-viewfinder')).not.toBeInTheDocument();
+    });
+    expect(stopTrackMock).toHaveBeenCalled();
+    expect(document.activeElement).toBe(triggerBtn);
+  });
+
+  test('contains Tab and Shift+Tab focus within the live camera dialog (F38)', async () => {
+    const mockStream = {
+      getTracks: () => [{ stop: vi.fn() } as unknown as MediaStreamTrack],
+    } as unknown as MediaStream;
+    Object.defineProperty(navigator, 'mediaDevices', {
+      value: { getUserMedia: vi.fn().mockResolvedValue(mockStream) },
+      configurable: true,
+      writable: true,
+    });
+
+    render(
+      <QuickAddCameraSheet
+        loading={false}
+        triggerCamera={vi.fn()}
+        handleFileChange={vi.fn()}
+        fileInputRef={createRef<HTMLInputElement>()}
+        cameraLabel="Scan Receipt"
+      />
+    );
+
+    fireEvent.click(screen.getByRole('button', { name: /scan receipt/i }));
+    await waitFor(() => {
+      expect(screen.getByTestId('live-camera-viewfinder')).toBeInTheDocument();
+    });
+
+    const switchBtn = screen.getByTestId('switch-camera-btn');
+    const closeBtn = screen.getByTestId('close-live-camera-btn');
+    const shutterBtn = screen.getByTestId('camera-shutter-btn');
+
+    // Focus moves inside the dialog on open (shutter is disabled initially).
+    expect(document.activeElement).toBe(switchBtn);
+
+    closeBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(switchBtn);
+
+    fireEvent.keyDown(document, { key: 'Tab', shiftKey: true });
+    expect(document.activeElement).toBe(closeBtn);
+
+    // Once the video frame is ready, shutter becomes focusable and is included in the trap.
+    markVideoReady(screen.getByTestId('live-camera-video') as HTMLVideoElement);
+    shutterBtn.focus();
+    fireEvent.keyDown(document, { key: 'Tab' });
+    expect(document.activeElement).toBe(switchBtn);
+  });
+
+  test('Escape does nothing when the live camera dialog is closed (F38)', () => {
+    const triggerCamera = vi.fn();
+    render(
+      <QuickAddCameraSheet
+        loading={false}
+        triggerCamera={triggerCamera}
+        handleFileChange={vi.fn()}
+        fileInputRef={createRef<HTMLInputElement>()}
+        cameraLabel="Scan Receipt"
+      />
+    );
+
+    fireEvent.keyDown(document, { key: 'Escape' });
+    expect(screen.queryByTestId('live-camera-viewfinder')).not.toBeInTheDocument();
+    expect(triggerCamera).not.toHaveBeenCalled();
+  });
 });

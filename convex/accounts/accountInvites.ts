@@ -9,30 +9,26 @@ import {
   MAX_MEMBERS,
 } from "./types";
 import {
+  clearLineAccountLinks,
   ensureProfileDoc,
 } from "./helpers";
 
 const SEVEN_DAYS_MS = 7 * 24 * 60 * 60 * 1000;
-// Bound the by_board scan. schema.ts (owned by W4) has no by_board_and_status
-// index yet; newest-first keeps live pending rows inside the bound even when
-// old accepted/declined rows accumulate. Desired index is documented in the W3 report.
-const INVITE_SCAN_LIMIT = 250;
 
-/** Newest-first bounded scan of a board's invites. Expires stale pending rows
- * and returns only those still live. */
+/** Stream all pending invites for a board via `by_board_and_status` (skipping
+ * historical accepted/declined/expired rows). Expires stale pending rows and
+ * returns only those still live. */
 async function loadPendingBoardInvites(
   ctx: MutationCtx,
   boardId: string,
 ): Promise<Doc<"invites">[]> {
   const now = Date.now();
-  const rows = await ctx.db
-    .query("invites")
-    .withIndex("by_board", (q) => q.eq("boardId", boardId))
-    .order("desc")
-    .take(INVITE_SCAN_LIMIT);
   const pending: Doc<"invites">[] = [];
-  for (const row of rows) {
-    if (row.status !== "pending") continue;
+  for await (const row of ctx.db
+    .query("invites")
+    .withIndex("by_board_and_status", (q) =>
+      q.eq("boardId", boardId).eq("status", "pending"),
+    )) {
     if (now - row.createdAt > SEVEN_DAYS_MS) {
       await ctx.db.patch(row._id, { status: "expired" });
     } else {
@@ -42,21 +38,19 @@ async function loadPendingBoardInvites(
   return pending;
 }
 
-/** Equivalent of a board epoch without a schema change: on every removal we
- * invalidate all still-pending invites for the board that a departing member
- * could hold — targeted invites to them and every bearer-token invite. */
+/** On every removal, sweep all still-pending invites for the board via
+ * `by_board_and_status` and invalidate those a departing member could hold —
+ * targeted invites to them and every bearer-token invite. */
 async function revokeInvitesForDepartingMember(
   ctx: MutationCtx,
   boardId: string,
   departingUserId: Id<"users">,
 ): Promise<void> {
-  const rows = await ctx.db
+  for await (const row of ctx.db
     .query("invites")
-    .withIndex("by_board", (q) => q.eq("boardId", boardId))
-    .order("desc")
-    .take(INVITE_SCAN_LIMIT);
-  for (const row of rows) {
-    if (row.status !== "pending") continue;
+    .withIndex("by_board_and_status", (q) =>
+      q.eq("boardId", boardId).eq("status", "pending"),
+    )) {
     if (row.toUserId === departingUserId || row.toUserId === undefined) {
       await ctx.db.patch(row._id, { status: "expired" });
     }
@@ -83,8 +77,8 @@ export const inviteByCode = mutation({
       .query("boardMembers")
       .withIndex("by_board", (q) => q.eq("boardId", acc.boardId!))
       .take(MAX_MEMBERS + 1);
-    // N10: scan the most recent INVITE_SCAN_LIMIT rows (not just the oldest
-    // MAX_MEMBERS*2) so stale terminal rows cannot hide live pending invites.
+    // F5: stream pending rows only via by_board_and_status so historical
+    // accepted/declined/expired rows cannot hide live pending invites.
     const pendingInvites = await loadPendingBoardInvites(ctx, acc.boardId!);
     const totalOccupied = memberRows.length + pendingInvites.length;
     if (totalOccupied >= MAX_MEMBERS) {
@@ -144,8 +138,8 @@ export const createInviteToken = mutation({
       .withIndex("by_board", (q) => q.eq("boardId", acc.boardId!))
       .take(MAX_MEMBERS + 1);
 
-    // N10: sweep expired pending rows and count all still-live pending invites
-    // over a bounded newest-first window, not just the oldest 16 rows.
+    // F5: sweep expired pending rows and count all still-live pending invites
+    // via by_board_and_status regardless of how many terminal rows exist.
     const pendingInvites = await loadPendingBoardInvites(ctx, acc.boardId!);
     const activeOutstanding = pendingInvites.length;
 
@@ -414,6 +408,9 @@ export const removeMember = mutation({
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, target);
 
+    // F6: stop attributing future LINE receipts to an account they left.
+    await clearLineAccountLinks(ctx, target, args.accountId);
+
     const board = await ctx.db
       .query("accountBoards")
       .withIndex("by_boardId", (q) => q.eq("boardId", acc.boardId!))
@@ -467,6 +464,9 @@ export const leaveAccount = mutation({
 
     // N11: revoke any outstanding invite the departing member could redeem.
     await revokeInvitesForDepartingMember(ctx, acc.boardId!, userId);
+
+    // F6: stop attributing future LINE receipts to an account they left.
+    await clearLineAccountLinks(ctx, userId, args.accountId);
 
     const board = await ctx.db
       .query("accountBoards")

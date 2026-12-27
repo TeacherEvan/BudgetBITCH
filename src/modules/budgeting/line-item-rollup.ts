@@ -51,6 +51,7 @@ export interface LedgerRow {
 }
 
 import { roundCurrency } from '@/lib/utils/currency';
+import { amountsReconcile } from '@/lib/receipt/map-category';
 
 /** @deprecated Use roundCurrency from @/lib/utils/currency instead. */
 export function round2(value: number): number {
@@ -61,11 +62,6 @@ function sumItems(items: readonly ReceiptLineItem[]): number {
   return items.reduce((total, itemLine) => total + (Number(itemLine.amount) || 0), 0);
 }
 
-/** Absolute drift allowed between the item sum and the receipt total. */
-function tolerance(amount: number): number {
-  return Math.max(0.02, Math.abs(amount) * 0.01);
-}
-
 /**
  * True when the expense has line items we can safely split by category:
  * a non-empty array whose amounts reconcile with the receipt total.
@@ -73,7 +69,8 @@ function tolerance(amount: number): number {
 export function hasTrustworthyLineItems(expense: ExpenseEntry): boolean {
   const items = expense.lineItems;
   if (!Array.isArray(items) || items.length === 0) return false;
-  return Math.abs(sumItems(items) - expense.amount) <= tolerance(expense.amount);
+  const tax = typeof expense.tax === 'number' && Number.isFinite(expense.tax) ? expense.tax : undefined;
+  return amountsReconcile(sumItems(items), expense.amount, tax);
 }
 
 /**
@@ -89,9 +86,28 @@ export function rollupCategoryActuals(
 
   for (const expense of expenses) {
     if (hasTrustworthyLineItems(expense)) {
-      for (const lineItem of expense.lineItems ?? []) {
+      const items = expense.lineItems ?? [];
+      let itemsSum = 0;
+      for (const lineItem of items) {
         const category = lineItem.category ?? expense.category;
-        actuals[category] = (actuals[category] ?? 0) + (Number(lineItem.amount) || 0);
+        const lineAmount = Number(lineItem.amount) || 0;
+        actuals[category] = (actuals[category] ?? 0) + lineAmount;
+        itemsSum += lineAmount;
+      }
+      const tolerance = Math.max(0.02, Math.abs(expense.amount) * 0.01);
+      const tax =
+        typeof expense.tax === 'number' && Number.isFinite(expense.tax) ? expense.tax : 0;
+      const shouldAttributeRemainder =
+        Math.abs(itemsSum - expense.amount) > tolerance ||
+        (tax > 0 &&
+          Math.abs(itemsSum + tax - expense.amount) < Math.abs(itemsSum - expense.amount));
+      if (shouldAttributeRemainder) {
+        // Attribute the tax/remainder to the parent expense category so
+        // sum(actuals) === expense.amount, including mixed tax-exempt receipts
+        // where 0 < tax <= tolerance, without double-counting VAT-inclusive
+        // receipts where itemsSum === expense.amount.
+        actuals[expense.category] =
+          (actuals[expense.category] ?? 0) + (expense.amount - itemsSum);
       }
     } else {
       const category = expense.category;

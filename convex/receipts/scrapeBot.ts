@@ -2,7 +2,9 @@ import { Doc } from "../_generated/dataModel";
 import { mutation, query } from "../_generated/server";
 import { v, ConvexError } from "convex/values";
 import { getAuthUserId } from "@convex-dev/auth/server";
+import { assertUserCanAccessAccount } from "../accounts/helpers";
 import { scrape as scrapeEngine } from "../lib/receipt/engine";
+import { parseDate } from "../lib/receipt/currency";
 import { applyAnswers, generateQuestions } from "../lib/receipt/questions";
 import type { FieldCandidate, FieldName, OcrPayload } from "../lib/receipt/types";
 import { normalizeCategory, validateAmount, validateDate, validateMerchant } from "./constants";
@@ -63,28 +65,42 @@ type ReceiptColumns = Pick<
   "amount" | "merchant" | "category" | "date" | "tax" | "currency"
 >;
 
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== "object" || value === null || Array.isArray(value)) return false;
+  const proto = Object.getPrototypeOf(value);
+  return proto === Object.prototype || proto === null;
+}
+
 function columnsFromFields(
   fields: Record<FieldName, FieldCandidate | null>,
   draft: ReceiptColumns,
 ) {
   const num = (value: unknown, fallback: number | undefined): number | undefined => {
-    if (typeof value === "number" && Number.isFinite(value)) return value;
-    if (typeof value === "string" && value.trim() !== "" && Number.isFinite(Number(value))) {
-      return Number(value);
-    }
-    return fallback;
-  };
-  const str = (value: unknown, fallback: string | undefined): string | undefined => {
     if (value === undefined || value === null) return fallback;
-    return String(value);
+    if (typeof value === "string" && value.trim() === "") return fallback;
+    return validateAmount(value);
   };
+  const validDate =
+    fields.date?.value !== undefined && fields.date?.value !== null
+      ? validateDate(String(fields.date.value))
+      : null;
+  const rawCurrency =
+    fields.currency?.value !== undefined && fields.currency?.value !== null
+      ? String(fields.currency.value).trim().slice(0, 8)
+      : "";
   return {
     amount: num(fields.total?.value, draft.amount) ?? 0,
-    merchant: str(fields.merchant?.value, draft.merchant) ?? "Unknown Merchant",
-    category: str(fields.category?.value, draft.category) ?? "other",
-    date: str(fields.date?.value, draft.date),
+    merchant:
+      fields.merchant?.value !== undefined && fields.merchant?.value !== null
+        ? validateMerchant(fields.merchant.value)
+        : draft.merchant ?? "Unknown Merchant",
+    category:
+      fields.category?.value !== undefined && fields.category?.value !== null
+        ? normalizeCategory(String(fields.category.value))
+        : draft.category ?? "other",
+    date: validDate ?? draft.date,
     tax: num(fields.tax?.value, draft.tax),
-    currency: str(fields.currency?.value, draft.currency),
+    currency: rawCurrency || draft.currency,
   };
 }
 
@@ -99,6 +115,12 @@ export const scrape = mutation({
     const userId = await getAuthUserId(ctx);
     if (!userId) {
       throw new ConvexError("Authentication required");
+    }
+
+    // F8: validate client-supplied accountId belongs to caller before inserting
+    const accountId = args.accountId?.trim() || undefined;
+    if (accountId) {
+      await assertUserCanAccessAccount(ctx, userId, accountId);
     }
 
     // 5000 lines cap (mirroring ingestSchema.ts)
@@ -140,7 +162,7 @@ export const scrape = mutation({
 
     const draftId = await ctx.db.insert("receipts", {
       userId,
-      accountId: args.accountId,
+      accountId,
       amount,
       merchant,
       category,
@@ -172,6 +194,124 @@ export const scrape = mutation({
   },
 });
 
+const ANSWER_FIELDS: ReadonlySet<string> = new Set([
+  "total",
+  "date",
+  "merchant",
+  "category",
+  "currency",
+  "tax",
+]);
+
+const ANSWER_CURRENCY_CODES =
+  "THB|JPY|CNY|HKD|TWD|KRW|SGD|MYR|IDR|PHP|VND|INR|BDT|PKR|LKR|NZD|AUD|EUR|GBP|CHF|NOK|SEK|DKK|PLN|CZK|HUF|RUB|TRY|UAH|USD|CAD|MXN|BRL|ARS|CLP|COP|PEN|AED|SAR|ILS|ZAR|EGP|NGN|KES|MAD";
+const LEADING_CURRENCY_RE = new RegExp(
+  `^(?:(?:US|CA|AU|NZ|SG|HK|MX|NT|R|A|C|S)\\$|[\\p{Sc}]|(?:${ANSWER_CURRENCY_CODES})|RM|Rp|kr|Fr|zł|R)(?=\\s|[\\d.]|[\\p{Sc}]|$)`,
+  "iu",
+);
+const TRAILING_CURRENCY_RE = new RegExp(
+  `(?:\\s*(?:(?:US|CA|AU|NZ|SG|HK|MX|NT|R|A|C|S)\\$|[\\p{Sc}])|\\s*(?:${ANSWER_CURRENCY_CODES})|\\s+(?:RM|Rp|kr|Fr|zł|R))$`,
+  "iu",
+);
+const DATE_CANDIDATE_RE =
+  /^\d{1,4}[-/.]\d{1,2}[-/.]\d{2,4}$|^\d{1,2}[-\s/]+[A-Za-z]{3}[-\s/]+\d{4}$/;
+
+/**
+ * Parse a user-entered total/tax answer from a plain text input.
+ * Strips surrounding currency symbols/codes and thousands separators while
+ * returning `null` for blank, negative, or non-numeric strings so callers
+ * omit them instead of overwriting extracted draft values with 0.
+ */
+function parseAnswerAmount(raw: string): number | null {
+  let s = raw.trim();
+  if (!s) return null;
+
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(LEADING_CURRENCY_RE, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  for (let i = 0; i < 2; i++) {
+    const next = s.replace(TRAILING_CURRENCY_RE, "").trim();
+    if (next === s) break;
+    s = next;
+  }
+  if (!s) return null;
+
+  let normalized: string | null = null;
+  if (/^(?:\d{1,3}(?:,\d{3})+|\d+)(?:\.\d+)?$|^\.\d+$/.test(s)) {
+    normalized = s.replace(/,/g, "");
+  } else if (/^\d{1,3}(?:\s\d{3})+(?:\.\d+)?$/.test(s)) {
+    normalized = s.replace(/\s+/g, "");
+  } else if (/^\d{1,3}(?:\.\d{3})+,\d{1,2}$/.test(s)) {
+    normalized = s.replace(/\./g, "").replace(",", ".");
+  } else if (/^\d+,\d{1,2}$/.test(s)) {
+    normalized = s.replace(",", ".");
+  }
+
+  if (normalized === null) return null;
+  const num = Number(normalized);
+  if (!Number.isFinite(num) || num < 0) return null;
+  return Math.round(num * 100) / 100;
+}
+
+/** F25: coerce a client `answers` payload to known field names + validated scalars. */
+function validateAnswers(raw: unknown, currencyHint?: string): Record<string, string> {
+  if (!isPlainObject(raw)) {
+    throw new ConvexError("answers must be an object of field: value pairs");
+  }
+  const entries = Object.entries(raw);
+  if (entries.length > 20) {
+    throw new ConvexError("answers payload has too many fields");
+  }
+  const effectiveCurrency =
+    typeof raw.currency === "string" && raw.currency.trim()
+      ? raw.currency.trim().toUpperCase().slice(0, 8)
+      : currencyHint?.trim().toUpperCase() || "USD";
+  const clean: Record<string, string> = {};
+  for (const [key, value] of entries) {
+    if (!ANSWER_FIELDS.has(key)) continue;
+    let rawStr: string;
+    if (typeof value === "string") {
+      rawStr = value.slice(0, 200);
+    } else if (typeof value === "number" && Number.isFinite(value)) {
+      rawStr = String(value);
+    } else if (typeof value === "boolean") {
+      continue;
+    } else {
+      throw new ConvexError(`Invalid value for answer ${key}`);
+    }
+    if (key === "total" || key === "tax") {
+      const parsed = parseAnswerAmount(rawStr);
+      if (parsed !== null) {
+        clean[key] = String(parsed);
+      }
+    } else if (key === "category") {
+      clean[key] = normalizeCategory(rawStr);
+    } else if (key === "date") {
+      const trimmed = rawStr.trim();
+      if (!trimmed) continue;
+      let validDate = validateDate(trimmed);
+      if (validDate === null && DATE_CANDIDATE_RE.test(trimmed)) {
+        const normalized = parseDate(trimmed, effectiveCurrency);
+        if (normalized !== null) {
+          validDate = validateDate(normalized);
+        }
+      }
+      if (validDate === null) {
+        throw new ConvexError(`Invalid date for answer: ${trimmed}`);
+      }
+      clean[key] = validDate;
+    } else if (key === "currency") {
+      const trimmed = rawStr.trim().slice(0, 8);
+      if (trimmed) clean[key] = trimmed;
+    } else if (key === "merchant") {
+      clean[key] = validateMerchant(rawStr);
+    }
+  }
+  return clean;
+}
+
 // Scraper Bot: Answer verification questions
 export const answer = mutation({
   args: {
@@ -189,7 +329,11 @@ export const answer = mutation({
 
     const { fields: currentFields, confidence: currentConfidence } = fieldsFromReceipt(draft);
 
-    const folded = applyAnswers(currentFields, currentConfidence, args.answers);
+    // F25: `answers` arrives as v.any(). Only the known FieldName keys with
+    // short scalar values may be folded into a receipt — no objects, arrays,
+    // unbounded strings or non-finite numbers.
+    const cleanAnswers = validateAnswers(args.answers, draft.currency);
+    const folded = applyAnswers(currentFields, currentConfidence, cleanAnswers);
     const questions = generateQuestions(folded.updatedFields, folded.updatedConfidence);
     const columns = columnsFromFields(folded.updatedFields, draft);
 
@@ -222,25 +366,103 @@ export const confirm = mutation({
       throw new ConvexError("Draft not found or access denied");
     }
 
-    // P1-C3: overrides are edits to the receipt itself, not just an audit
-    // note. Validate them and persist onto the row before learning aliases.
+    // P1-C3 / F25: overrides are edits to the receipt itself, not just an audit
+    // note. Reject non-plain objects and store only sanitized validated fields
+    // in both the receipt columns and `corrections`.
+    if (args.overrides !== undefined && !isPlainObject(args.overrides)) {
+      throw new ConvexError("overrides must be a plain object");
+    }
     const overrides = (args.overrides ?? {}) as Record<string, unknown>;
+    const cleanOverrides: Record<string, unknown> = {};
     const patch: Record<string, unknown> = {
       status: "confirmed",
-      corrections: args.overrides,
     };
-    if (overrides.amount !== undefined) patch.amount = validateAmount(overrides.amount);
-    if (overrides.merchant !== undefined) patch.merchant = validateMerchant(overrides.merchant);
+    if (overrides.amount !== undefined) {
+      const amount = validateAmount(overrides.amount);
+      patch.amount = amount;
+      cleanOverrides.amount = amount;
+    }
+    if (overrides.merchant !== undefined) {
+      const merchant = validateMerchant(overrides.merchant);
+      patch.merchant = merchant;
+      cleanOverrides.merchant = merchant;
+    }
     if (overrides.category !== undefined) {
-      patch.category = normalizeCategory(String(overrides.category));
+      const category = normalizeCategory(String(overrides.category));
+      patch.category = category;
+      cleanOverrides.category = category;
     }
     if (overrides.date !== undefined) {
       const validatedDate = validateDate(overrides.date);
-      if (validatedDate !== null) patch.date = validatedDate;
+      if (validatedDate !== null) {
+        patch.date = validatedDate;
+        cleanOverrides.date = validatedDate;
+      }
     }
-    if (overrides.tax !== undefined) patch.tax = validateAmount(overrides.tax);
-    if (overrides.currency !== undefined) patch.currency = String(overrides.currency).trim();
-    if (overrides.lineItems !== undefined) patch.lineItems = overrides.lineItems;
+    if (overrides.tax !== undefined) {
+      const tax = validateAmount(overrides.tax);
+      patch.tax = tax;
+      cleanOverrides.tax = tax;
+    }
+    if (overrides.currency !== undefined) {
+      const currency = String(overrides.currency).trim().slice(0, 8);
+      patch.currency = currency;
+      cleanOverrides.currency = currency;
+    }
+    if (overrides.lineItems !== undefined) {
+      // F25: line items are persisted verbatim — keep only well-formed rows.
+      if (!Array.isArray(overrides.lineItems)) {
+        throw new ConvexError("lineItems must be an array");
+      }
+      if (overrides.lineItems.length > 100) {
+        throw new ConvexError("Too many line items (max 100)");
+      }
+      const cleanLineItems = overrides.lineItems.map((item: unknown) => {
+        if (!isPlainObject(item)) {
+          throw new ConvexError("Invalid line item");
+        }
+        return {
+          description: String(item.description ?? "").slice(0, 200),
+          amount: validateAmount(item.amount),
+          ...(typeof item.category === "string"
+            ? { category: normalizeCategory(item.category) }
+            : {}),
+        };
+      });
+      patch.lineItems = cleanLineItems;
+      cleanOverrides.lineItems = cleanLineItems;
+    }
+    if (overrides.items !== undefined) {
+      // F25: bot drafts send `overrides.items` (title/type/amount shape).
+      if (!Array.isArray(overrides.items)) {
+        throw new ConvexError("items must be an array");
+      }
+      if (overrides.items.length > 100) {
+        throw new ConvexError("Too many items (max 100)");
+      }
+      const cleanItems = overrides.items.map((item: unknown) => {
+        if (!isPlainObject(item)) {
+          throw new ConvexError("Invalid item");
+        }
+        return {
+          title: String(item.title ?? "").trim().slice(0, 200),
+          type: normalizeCategory(String(item.type ?? "other")),
+          amount: validateAmount(item.amount),
+          ...(typeof item.description === "string"
+            ? { description: item.description.slice(0, 200) }
+            : {}),
+          ...(typeof item.qty === "number" && Number.isFinite(item.qty) && item.qty >= 0
+            ? { qty: item.qty }
+            : {}),
+          ...(item.unitPrice !== undefined ? { unitPrice: validateAmount(item.unitPrice) } : {}),
+        };
+      });
+      patch.items = cleanItems;
+      cleanOverrides.items = cleanItems;
+    }
+    if (args.overrides !== undefined) {
+      patch.corrections = cleanOverrides;
+    }
     await ctx.db.patch(args.draftId, patch);
 
     const merchantName = String(patch.merchant ?? draft.merchant ?? "") || "Unknown";
@@ -297,16 +519,20 @@ export const syncOfflineDraft = mutation({
       // P2-N2: an offline replay may carry the user's final answers and the
       // confirmed flag. The first insert created the row, but a retry that
       // adds those must still apply them (and report that it did).
-      if (!args.answers && !args.confirmed) {
+      if (args.answers === undefined && !args.confirmed) {
         return { receiptId: existing._id, alreadySynced: true };
       }
 
       const patch: Record<string, unknown> = {};
       let changed = false;
 
-      if (args.answers) {
+      if (args.answers !== undefined) {
         const { fields: storedFields, confidence: storedConfidence } = fieldsFromReceipt(existing);
-        const folded = applyAnswers(storedFields, storedConfidence, args.answers);
+        const folded = applyAnswers(
+          storedFields,
+          storedConfidence,
+          validateAnswers(args.answers, existing.currency),
+        );
         Object.assign(patch, columnsFromFields(folded.updatedFields, existing), {
           confidence: folded.updatedConfidence,
           questionsAsked: generateQuestions(folded.updatedFields, folded.updatedConfidence),
@@ -354,8 +580,16 @@ export const syncOfflineDraft = mutation({
     };
     let confidence = result.confidence;
 
-    if (args.answers) {
-      const folded = applyAnswers(fields, confidence, args.answers);
+    if (args.answers !== undefined) {
+      const engineCurrency =
+        typeof result.fields.currency?.value === "string"
+          ? result.fields.currency.value
+          : undefined;
+      const folded = applyAnswers(
+        fields,
+        confidence,
+        validateAnswers(args.answers, engineCurrency),
+      );
       fields = folded.updatedFields;
       confidence = folded.updatedConfidence;
     }

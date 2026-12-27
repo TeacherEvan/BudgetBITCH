@@ -5,6 +5,7 @@ import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id } from "./_generated/dataModel";
 import {
   mergeRecords,
+  stripUnauthorizedDeletes,
   StoredRecord,
   validateBoardPayload,
 } from "./boardMerge";
@@ -254,10 +255,13 @@ export const pushBoard = mutation({
     if (dataSize > 512 * 1024) {
       throw new ConvexError("Push payload exceeds 512 KB limit");
     }
-    const { merged, changed } = mergeRecords(
-      board.data as Record<string, StoredRecord> | null,
-      incoming,
-    );
+
+    // Two-party delete consent is enforced HERE, not just in the UI guard:
+    // a push cannot flip a live consent-governed record (expense/income/bill/
+    // goal/debt/commitment) to deleted. Only approveItemDelete does that.
+    const existingData = board.data as Record<string, StoredRecord> | null;
+    const { allowed, rejected } = stripUnauthorizedDeletes(existingData, incoming);
+    const { merged, changed } = mergeRecords(existingData, allowed);
 
     // Always advance updatedAt when there was any change so subscribers repull.
     // Even when unchanged we return applied:true so the client queue drains
@@ -271,7 +275,14 @@ export const pushBoard = mutation({
       updatedAt: newUpdatedAt,
       updatedBy: userId,
     });
-    return { success: true, applied: true, updatedAt: newUpdatedAt };
+    return {
+      success: true,
+      applied: true,
+      updatedAt: newUpdatedAt,
+      // Keys whose client-authored tombstone was refused (needs partner
+      // approval via pendingDeletes). Empty in normal operation.
+      rejectedDeletes: rejected,
+    };
   },
 });
 

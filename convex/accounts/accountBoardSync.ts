@@ -5,9 +5,11 @@ import { api } from "../_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import {
   mergeRecords,
+  stripUnauthorizedDeletes,
   StoredRecord,
   validateBoardPayload,
 } from "../boardMerge";
+import { MAX_MEMBERS } from "./types";
 import {
   retrieveAccount,
   modifyAccountCredentials,
@@ -80,27 +82,71 @@ export const pushAccountBoard = mutation({
       }
     }
 
-    const incoming = (args.data ?? {}) as Record<string, StoredRecord>;
-    const invalid = validateBoardPayload(incoming);
+    if (args.data !== null && args.data !== undefined) {
+      if (typeof args.data !== "object" || Array.isArray(args.data)) {
+        return { success: false, reason: "Invalid payload: data must be an object" };
+      }
+    }
+    const incomingRaw = (args.data ?? {}) as Record<string, StoredRecord>;
+    for (const [key, rec] of Object.entries(incomingRaw)) {
+      if (!rec || typeof rec !== "object" || rec.value === undefined || rec.updatedAt === undefined) {
+        return {
+          success: false,
+          reason: `Invalid record for key ${key}: missing value or updatedAt`,
+        };
+      }
+    }
+    const invalid = validateBoardPayload(incomingRaw);
     if (invalid.length > 0) {
       return {
         success: false,
         reason: `Invalid payload: ${invalid.length} malformed key(s), e.g. ${invalid[0]}`,
       };
     }
-    const { merged, changed } = mergeRecords(
-      board.data as Record<string, StoredRecord> | null,
-      incoming,
-    );
+    // 512 KB payload cap (Convex doc limit is 1 MB) — mirror pushBoard.
+    const dataSize = new TextEncoder().encode(JSON.stringify(args.data ?? {})).length;
+    if (dataSize > 512 * 1024) {
+      return { success: false, reason: "Push payload exceeds 512 KB limit" };
+    }
+    // Clamp client clocks to now + 60s so a hostile future timestamp cannot
+    // lock a key in LWW forever (per-record and board-level).
+    const now = Date.now();
+    const clockCeiling = now + 60_000;
+    const effectiveUpdatedAt = Math.min(args.updatedAt, clockCeiling);
+    const incoming: Record<string, StoredRecord> = {};
+    for (const [key, rec] of Object.entries(incomingRaw)) {
+      incoming[key] = {
+        ...rec,
+        updatedAt: Math.min(rec.updatedAt, clockCeiling),
+      };
+    }
+    // Two-party delete consent (F1): only enforce on boards with >= 2 distinct
+    // members. Personal and 1-member solo boards have no second party to approve,
+    // so stripping tombstones there would break all solo deletes.
+    const memberRows = await ctx.db
+      .query("boardMembers")
+      .withIndex("by_board", (q) => q.eq("boardId", targetBoardId))
+      .take(MAX_MEMBERS + 42);
+    const isSharedBoard = new Set(memberRows.map((r) => r.userId)).size >= 2;
+    const existingData = board.data as Record<string, StoredRecord> | null;
+    const { allowed, rejected } = isSharedBoard
+      ? stripUnauthorizedDeletes(existingData, incoming)
+      : { allowed: incoming, rejected: [] as string[] };
+    const { merged, changed } = mergeRecords(existingData, allowed);
     const newUpdatedAt = changed
-      ? Math.max(board.updatedAt, args.updatedAt + 1)
+      ? Math.max(board.updatedAt, effectiveUpdatedAt + 1)
       : board.updatedAt;
     await ctx.db.patch(board._id, {
       data: merged,
       updatedAt: newUpdatedAt,
       updatedBy: userId,
     });
-    return { success: true, applied: true, updatedAt: newUpdatedAt };
+    return {
+      success: true,
+      applied: true,
+      updatedAt: newUpdatedAt,
+      rejectedDeletes: rejected,
+    };
   },
 });
 

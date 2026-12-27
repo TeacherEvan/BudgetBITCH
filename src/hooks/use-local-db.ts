@@ -482,8 +482,8 @@ export function useEmergencyFund() {
       const newGoal: SavingsGoal = {
         id: generateId(),
         name: 'Emergency Fund',
-        targetAmount: updates.targetAmount || 50000,
-        currentAmount: updates.currentAmount || 0,
+        targetAmount: updates.targetAmount ?? 50000,
+        currentAmount: updates.currentAmount ?? 0,
         category: 'emergency',
       };
       await addSavingsGoal(newGoal);

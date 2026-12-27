@@ -10,6 +10,7 @@ import {
   type AccountSummary,
 } from "./types";
 import {
+  clearLineAccountLinks,
   generateInviteCode,
   ensureProfileDoc,
   getBoardMemberIds,
@@ -424,6 +425,11 @@ export const deleteAccount = mutation({
           .take(250);
         for (const inv of batch) await ctx.db.delete(inv._id);
         if (batch.length < 250) break;
+      }
+      // F6: the account is going away — detach every member's LINE identity
+      // from it so their next receipt is not attributed to a dead account.
+      for (const memberId of members) {
+        await clearLineAccountLinks(ctx, memberId, acc.accountId);
       }
       const board = await ctx.db
         .query("accountBoards")

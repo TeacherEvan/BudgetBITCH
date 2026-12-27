@@ -1,6 +1,9 @@
 import 'fake-indexeddb/auto';
-import { describe, it, expect, vi, beforeEach } from 'vitest';
+import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest';
 import { render, screen, fireEvent, waitFor } from '@testing-library/react';
+import { setActiveGuard } from '@/components/shared-board/shared-delete-guard-provider';
+import { toISODate } from '@/lib/utils/date';
+import type { ExpenseEntry } from '@/lib/types/budget';
 
 // Capture the callbacks so tests can drive confirm/delete, audio, and haptics.
 const refs = vi.hoisted(() => ({
@@ -14,7 +17,12 @@ const hoisted = vi.hoisted(() => ({
   deleteFn: vi.fn(async () => ({ success: true })),
   addExpense: vi.fn(async () => {}),
   addExpensesBulk: vi.fn(async () => {}),
-  generateId: () => 'test-expense-id',
+  updateExpense: vi.fn(async () => {}),
+  deleteExpense: vi.fn(async () => {}),
+  getExpense: vi.fn<(id: string) => Promise<ExpenseEntry | undefined>>(async () => undefined),
+  currentAccountId: 'personal',
+  boardCurrency: null as string | null,
+  generateIdSeq: 0,
   queryResult: undefined as unknown,
   hapticTrigger: vi.fn(),
   playPaperTearSound: vi.fn(),
@@ -55,10 +63,21 @@ vi.mock('@/lib/audio/sound-fx', () => ({
 vi.mock('@/lib/db/stores/expenses-store', () => ({
   addExpense: hoisted.addExpense,
   addExpensesBulk: hoisted.addExpensesBulk,
+  updateExpense: hoisted.updateExpense,
+  deleteExpense: hoisted.deleteExpense,
+  getExpense: hoisted.getExpense,
+}));
+
+vi.mock('@/lib/db/accountStorage', () => ({
+  getCurrentAccountId: vi.fn(async () => hoisted.currentAccountId),
 }));
 
 vi.mock('@/lib/db/local-db', () => ({
-  generateId: hoisted.generateId,
+  generateId: () => `test-expense-id-${++hoisted.generateIdSeq}`,
+}));
+
+vi.mock('@/hooks/use-currency', () => ({
+  useResolvedCurrency: () => hoisted.boardCurrency,
 }));
 
 import { ReceiptDraftsList } from './receipt-drafts-list';
@@ -68,6 +87,8 @@ const {
   deleteFn,
   addExpense,
   addExpensesBulk,
+  updateExpense,
+  deleteExpense,
   hapticTrigger,
   playPaperTearSound,
   playSuccessChime,
@@ -95,14 +116,30 @@ const draft = {
 };
 
 beforeEach(() => {
-  hoisted.confirmFn.mockClear();
-  hoisted.deleteFn.mockClear();
+  hoisted.confirmFn.mockReset();
+  hoisted.confirmFn.mockResolvedValue({ success: true });
+  hoisted.deleteFn.mockReset();
+  hoisted.deleteFn.mockResolvedValue({ success: true });
   hoisted.addExpense.mockClear();
   hoisted.addExpensesBulk.mockClear();
+  hoisted.updateExpense.mockClear();
+  hoisted.deleteExpense.mockClear();
+  hoisted.getExpense.mockReset();
+  hoisted.getExpense.mockResolvedValue(undefined);
+  hoisted.currentAccountId = 'personal';
+  hoisted.boardCurrency = null;
+  hoisted.generateIdSeq = 0;
   hoisted.hapticTrigger.mockClear();
   hoisted.playPaperTearSound.mockClear();
   hoisted.playSuccessChime.mockClear();
   hoisted.queryResult = undefined;
+  localStorage.clear();
+  setActiveGuard(null);
+});
+
+afterEach(() => {
+  setActiveGuard(null);
+  localStorage.clear();
 });
 
 describe('ReceiptDraftsList', () => {
@@ -288,7 +325,9 @@ describe('ReceiptDraftsList', () => {
     });
   });
 
-  it('does not add expenses locally if server confirm fails', async () => {
+  // F42: the local rows are written FIRST, so a failed server confirm can never
+  // lose the receipt. The draft stays listed and the rows stay in the ledger.
+  it('keeps the local expense when the server confirm fails (receipt never lost)', async () => {
     hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
     hoisted.queryResult = { receipts: [draft], nextCursor: null };
     render(<ReceiptDraftsList />);
@@ -299,10 +338,113 @@ describe('ReceiptDraftsList', () => {
       expect(screen.getByText('Network error')).toBeInTheDocument();
     });
 
-    expect(confirmFn).toHaveBeenCalledTimes(1);
-    expect(addExpense).not.toHaveBeenCalled();
-    expect(addExpensesBulk).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(deleteExpense).not.toHaveBeenCalled();
     expect(playSuccessChime).not.toHaveBeenCalled();
+  });
+
+  // F42 retry: a second Save for the same draft reuses the earlier row IDs via
+  // updateExpense instead of deleting/recreating or duplicating them.
+  it('reuses its earlier row IDs via updateExpense on retry after a failed confirm', async () => {
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
+
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(updateExpense).toHaveBeenCalledTimes(2);
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<Array<{ id: string }>>;
+    expect(updateCalls.map((c) => c[0].id)).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+  });
+
+  // F31: the bot draft's printed currency is converted to the board currency,
+  // with each line item recording its OWN printed amount.
+  it('converts a foreign-currency bot draft to the board currency on save', async () => {
+    hoisted.boardCurrency = 'USD';
+    const euroDraft = { ...draft, currency: 'EUR' };
+    hoisted.queryResult = { receipts: [euroDraft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+
+    await waitFor(() => expect(addExpensesBulk).toHaveBeenCalledTimes(1));
+    const firstCalls = hoisted.addExpensesBulk.mock.calls as unknown as Array<Array<unknown>>;
+    const rows = firstCalls[0]?.[0] as Array<Record<string, unknown>>;
+    // 20 EUR -> 21.70 USD, 10 EUR -> 10.85 USD (EUR=1, USD=1.085 fallback rates)
+    expect(rows[0]).toMatchObject({
+      amount: 21.7,
+      currency: 'USD',
+      originalAmount: 20,
+      originalCurrency: 'EUR',
+    });
+    expect(rows[1]).toMatchObject({
+      amount: 10.85,
+      currency: 'USD',
+      originalAmount: 10,
+      originalCurrency: 'EUR',
+    });
+    // The server draft keeps its printed values + currency.
+    expect(confirmFn).toHaveBeenCalledWith(
+      expect.objectContaining({
+        overrides: expect.objectContaining({ amount: 30, currency: 'EUR' }),
+      }),
+    );
+  });
+
+  it('on a shared board, retry reuses existing IDs across remount and discard routes through requestDelete', async () => {
+    const requestDelete = vi.fn(async () => {});
+    setActiveGuard({
+      isShared: true,
+      loaded: true,
+      requestDelete,
+      approve: vi.fn(async () => {}),
+      reject: vi.fn(async () => {}),
+      pendingForMe: [],
+      pendingByMe: [],
+    });
+
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    const { unmount } = render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+
+    // Simulate reload/remount — saved row IDs must persist and be reused.
+    unmount();
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm still down'));
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm still down')).toBeInTheDocument());
+
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(requestDelete).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+    expect(updateExpense).toHaveBeenCalledTimes(2);
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<Array<{ id: string }>>;
+    expect(updateCalls.map((c) => c[0].id)).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+
+    // Discarding after failed confirm on a shared board must request partner approval.
+    fireEvent.click(screen.getByText('Discard'));
+    await waitFor(() => expect(deleteFn).toHaveBeenCalledTimes(1));
+    expect(deleteExpense).not.toHaveBeenCalled();
+    expect(requestDelete).toHaveBeenCalledTimes(2);
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-1');
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-2');
   });
 
   it('blocks synchronous double-clicks via inFlightIdsRef', async () => {
@@ -320,12 +462,269 @@ describe('ReceiptDraftsList', () => {
     fireEvent.click(saveButton);
     fireEvent.click(saveButton);
 
+    await waitFor(() => expect(addExpensesBulk).toHaveBeenCalledTimes(1));
     expect(confirmFn).toHaveBeenCalledTimes(1);
 
     resolveConfirm!({ success: true });
 
     await waitFor(() => {
-      expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+      expect(hapticTrigger).toHaveBeenCalledWith('success');
+    });
+    expect(addExpensesBulk).toHaveBeenCalledTimes(1);
+  });
+
+  // Pass 5 regression guards for bb:draftSavedRows:v1 scoping, cleanup retention,
+  // entryDate preservation, and safe pruning.
+  it('isolates saved row IDs per account on Discard (Personal rows are untouched on Family board)', async () => {
+    hoisted.currentAccountId = 'personal';
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    const { rerender } = render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+
+    const storedAfterSave = JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}');
+    expect(storedAfterSave.personal?.['receipt-1']).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+
+    // Switch to a shared Family board and click Discard.
+    const requestDelete = vi.fn(async () => {});
+    setActiveGuard({
+      isShared: true,
+      loaded: true,
+      requestDelete,
+      approve: vi.fn(async () => {}),
+      reject: vi.fn(async () => {}),
+      pendingForMe: [],
+      pendingByMe: [],
+    });
+    hoisted.currentAccountId = 'acc-family';
+    rerender(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Discard'));
+    await waitFor(() => expect(deleteFn).toHaveBeenCalledTimes(1));
+
+    expect(requestDelete).not.toHaveBeenCalled();
+    expect(deleteExpense).not.toHaveBeenCalled();
+    const storedAfterDiscard = JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}');
+    expect(storedAfterDiscard.personal?.['receipt-1']).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+  });
+
+  it('isolates saved row IDs per account on Save (Family does not overwrite Personal rows)', async () => {
+    hoisted.currentAccountId = 'personal';
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+
+    // Switch to Family board and save the same draft.
+    hoisted.currentAccountId = 'acc-family';
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down again'));
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down again')).toBeInTheDocument());
+
+    expect(updateExpense).not.toHaveBeenCalled();
+    expect(addExpensesBulk).toHaveBeenCalledTimes(2);
+    const stored = JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}');
+    expect(stored.personal?.['receipt-1']).toEqual(['test-expense-id-1', 'test-expense-id-2']);
+    expect(stored['acc-family']?.['receipt-1']).toEqual([
+      'test-expense-id-3',
+      'test-expense-id-4',
+    ]);
+  });
+
+  it('keeps failed row IDs in bb:draftSavedRows:v1 on Discard so a later retry finishes cleanup', async () => {
+    const requestDelete = vi.fn(async (_store: string, id: string) => {
+      if (id === 'test-expense-id-2') {
+        throw new Error('Offline delete failure');
+      }
+    });
+    setActiveGuard({
+      isShared: true,
+      loaded: true,
+      requestDelete,
+      approve: vi.fn(async () => {}),
+      reject: vi.fn(async () => {}),
+      pendingForMe: [],
+      pendingByMe: [],
+    });
+    hoisted.currentAccountId = 'acc-family';
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+
+    // First Discard: row 1 succeeds, row 2 rejects.
+    fireEvent.click(screen.getByText('Discard'));
+    await waitFor(() => expect(screen.getByText('Offline delete failure')).toBeInTheDocument());
+    expect(deleteFn).not.toHaveBeenCalled();
+    const afterPartial = JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}');
+    expect(afterPartial['acc-family']?.['receipt-1']).toEqual(['test-expense-id-2']);
+
+    // Retry Discard when back online: only row 2 is requested.
+    requestDelete.mockClear();
+    requestDelete.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByText('Discard'));
+    await waitFor(() => expect(deleteFn).toHaveBeenCalledTimes(1));
+    expect(requestDelete).toHaveBeenCalledTimes(1);
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-2');
+    expect(localStorage.getItem('bb:draftSavedRows:v1')).toBeNull();
+  });
+
+  it('keeps failed excess row IDs in bb:draftSavedRows:v1 during handleSave so retry cleans them up', async () => {
+    const requestDelete = vi.fn(async (): Promise<void> => {
+      throw new Error('Excess delete failed');
+    });
+    setActiveGuard({
+      isShared: true,
+      loaded: true,
+      requestDelete,
+      approve: vi.fn(async () => {}),
+      reject: vi.fn(async () => {}),
+      pendingForMe: [],
+      pendingByMe: [],
+    });
+    hoisted.currentAccountId = 'acc-family';
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Confirm down'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    // First save writes 2 rows (confirm fails).
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Confirm down')).toBeInTheDocument());
+
+    // Remove item 2 so row 2 becomes an excess row on retry.
+    fireEvent.click(screen.getByTestId('remove-item-btn-receipt-1-1'));
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Excess delete failed')).toBeInTheDocument());
+
+    expect(confirmFn).toHaveBeenCalledTimes(1);
+    const storedAfterFail = JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}');
+    expect(storedAfterFail['acc-family']?.['receipt-1']).toEqual([
+      'test-expense-id-1',
+      'test-expense-id-2',
+    ]);
+
+    // Retry Save when back online: cleans up excess row 2 and confirms.
+    requestDelete.mockClear();
+    requestDelete.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
+    await waitFor(() => expect(localStorage.getItem('bb:draftSavedRows:v1')).toBeNull());
+    expect(requestDelete).toHaveBeenCalledTimes(1);
+    expect(requestDelete).toHaveBeenCalledWith('expenses', 'test-expense-id-2');
+  });
+
+  it('preserves existing entryDate/createdByName on reused rows and keeps one consistent entryDate across new rows', async () => {
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
+
+    hoisted.getExpense.mockImplementation(async (id: string) => {
+      if (id === 'test-expense-id-1') {
+        return {
+          id,
+          date: '2026-07-21',
+          entryDate: '2026-07-19',
+          createdByName: 'Alice',
+          category: 'food',
+          merchant: 'Pad Thai',
+          amount: 20,
+          source: 'receipt',
+        };
+      }
+      return undefined;
+    });
+
+    // Add a 3rd item so retry executes both updateExpense (rows 1 & 2) and addExpense (row 3).
+    fireEvent.click(screen.getByTestId('add-item-btn-receipt-1'));
+    fireEvent.click(screen.getByLabelText('Item 3 title'));
+    fireEvent.change(screen.getByLabelText('Item 3 title'), { target: { value: 'Dessert' } });
+    fireEvent.change(screen.getByLabelText('Item 3 amount'), { target: { value: '5' } });
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
+
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<[ExpenseEntry]>;
+    expect(updateCalls).toHaveLength(2);
+    expect(updateCalls[0][0]).toMatchObject({
+      id: 'test-expense-id-1',
+      entryDate: '2026-07-19',
+      createdByName: 'Alice',
+    });
+    expect(updateCalls[1][0]).toMatchObject({
+      id: 'test-expense-id-2',
+      entryDate: '2026-07-19',
+    });
+    const addCalls = hoisted.addExpense.mock.calls as unknown as Array<[ExpenseEntry]>;
+    expect(addCalls).toHaveLength(1);
+    expect(addCalls[0][0]).toMatchObject({
+      merchant: 'Dessert',
+      entryDate: '2026-07-19',
+    });
+  });
+
+  it('stamps today as entryDate on reused rows when the prior row is gone from IndexedDB', async () => {
+    hoisted.confirmFn.mockRejectedValueOnce(new Error('Network error'));
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    render(<ReceiptDraftsList />);
+
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(screen.getByText('Network error')).toBeInTheDocument());
+
+    hoisted.getExpense.mockResolvedValue(undefined);
+    fireEvent.click(screen.getByText('Save expense'));
+    await waitFor(() => expect(confirmFn).toHaveBeenCalledTimes(2));
+
+    const today = toISODate(new Date());
+    const updateCalls = hoisted.updateExpense.mock.calls as unknown as Array<[ExpenseEntry]>;
+    expect(updateCalls).toHaveLength(2);
+    expect(updateCalls[0][0].entryDate).toBe(today);
+    expect(updateCalls[1][0].entryDate).toBe(today);
+  });
+
+  it('prunes stale draft entries only after drafts load fully without nextCursor or truncated', async () => {
+    localStorage.setItem(
+      'bb:draftSavedRows:v1',
+      JSON.stringify({
+        personal: {
+          'receipt-1': ['id-1'],
+          'receipt-stale': ['id-9'],
+        },
+      }),
+    );
+
+    hoisted.queryResult = { receipts: [draft], nextCursor: '123:abc' };
+    const { rerender } = render(<ReceiptDraftsList />);
+    expect(JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}')).toEqual({
+      personal: { 'receipt-1': ['id-1'], 'receipt-stale': ['id-9'] },
+    });
+
+    hoisted.queryResult = { receipts: [draft], nextCursor: null, truncated: true };
+    rerender(<ReceiptDraftsList />);
+    expect(JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}')).toEqual({
+      personal: { 'receipt-1': ['id-1'], 'receipt-stale': ['id-9'] },
+    });
+
+    hoisted.queryResult = { receipts: [draft], nextCursor: null };
+    rerender(<ReceiptDraftsList />);
+    await waitFor(() => {
+      expect(JSON.parse(localStorage.getItem('bb:draftSavedRows:v1') || '{}')).toEqual({
+        personal: { 'receipt-1': ['id-1'] },
+      });
     });
   });
 });

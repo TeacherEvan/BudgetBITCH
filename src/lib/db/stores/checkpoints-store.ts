@@ -61,7 +61,21 @@ export async function createLocalCheckpoint(label: string): Promise<void> {
     };
 
     const existingStr = await db.get('bbMeta', 'checkpoints');
-    const checkpointsList = existingStr ? JSON.parse(existingStr) : [];
+    // F22: a corrupt checkpoints blob must not permanently disable checkpoint
+    // creation — fall back to an empty list (the bad blob is overwritten below).
+    let checkpointsList: typeof checkpointData[] = [];
+    if (existingStr) {
+      try {
+        const parsed: unknown = JSON.parse(existingStr);
+        if (Array.isArray(parsed)) {
+          checkpointsList = parsed as typeof checkpointsList;
+        } else {
+          console.warn('[Storage] Checkpoints blob is not an array; resetting');
+        }
+      } catch {
+        console.warn('[Storage] Corrupt checkpoints blob; resetting');
+      }
+    }
     checkpointsList.unshift(checkpointData);
 
     if (checkpointsList.length > MAX_CHECKPOINTS) {

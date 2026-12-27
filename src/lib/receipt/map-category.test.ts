@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { mapCategory, reconcileLineItems } from './map-category';
+import { amountsReconcile, mapCategory, reconcileLineItems } from './map-category';
 import type { ExpenseCategory } from '@/lib/types/budget';
 
 // Every member of the ExpenseCategory union. mapCategory must never return a
@@ -112,5 +112,24 @@ describe('reconcileLineItems', () => {
     expect(reconcileLineItems(items, 0)).toBeUndefined();
     expect(reconcileLineItems(items, -100)).toBeUndefined();
     expect(reconcileLineItems(items, Number.NaN)).toBeUndefined();
+  });
+});
+
+// F26: one predicate for card badge, save path and ledger roll-up.
+describe('amountsReconcile (F26)', () => {
+  it('accepts a tax-inclusive printed total (items + tax = total)', () => {
+    expect(amountsReconcile(100, 115, 15)).toBe(true);
+    expect(amountsReconcile(100, 115)).toBe(false);
+  });
+
+  it('keeps the 1% / 0.02 tolerance', () => {
+    expect(amountsReconcile(99.99, 100)).toBe(true);
+    expect(amountsReconcile(98, 100)).toBe(false);
+  });
+
+  it('reconcileLineItems forwards the tax argument', () => {
+    const items = [{ amount: 50 }, { amount: 50 }];
+    expect(reconcileLineItems(items, 115)).toBeUndefined();
+    expect(reconcileLineItems(items, 115, 15)).toEqual(items);
   });
 });

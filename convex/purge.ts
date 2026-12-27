@@ -41,6 +41,7 @@ import { mutation, internalMutation, MutationCtx } from "./_generated/server";
 import { internal } from "./_generated/api";
 import { getAuthUserId } from "@convex-dev/auth/server";
 import { Id, Doc } from "./_generated/dataModel";
+import { clearLineAccountLinks } from "./accounts/helpers";
 
 export interface PurgeCounts {
   snapshots: number;
@@ -106,7 +107,17 @@ async function destroyBoard(
   ownerId: Id<"users">,
   counts: PurgeCounts,
   state: PurgeState,
+  accountId?: string,
 ): Promise<void> {
+  const resolvedAccountId =
+    accountId ??
+    (
+      await ctx.db
+        .query("accountBoards")
+        .withIndex("by_boardId", (q) => q.eq("boardId", boardId))
+        .unique()
+    )?.accountId;
+
   // Batch delete boardMembers
   while (!(await outOfBudget(ctx, state))) {
     const batch = await ctx.db
@@ -114,10 +125,11 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
-      await ctx.db.delete(row._id);
-      counts.boardMemberships += 1;
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       if (row.userId !== ownerId) {
-        // Detach the co-member's profile from a board that no longer exists.
+        // Detach the co-member's profile and LINE identity before deleting the
+        // membership row so budget exhaustion cannot orphan co-member cleanup.
         const memberProfile = await ctx.db
           .query("userProfiles")
           .withIndex("by_user", (q) => q.eq("userId", row.userId))
@@ -129,7 +141,12 @@ async function destroyBoard(
             ),
           });
         }
+        if (resolvedAccountId && resolvedAccountId !== "personal") {
+          await clearLineAccountLinks(ctx, row.userId, resolvedAccountId);
+        }
       }
+      await ctx.db.delete(row._id);
+      counts.boardMemberships += 1;
     }
     if (batch.length < 250) break;
   }
@@ -142,6 +159,8 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.invites += 1;
     }
@@ -156,6 +175,8 @@ async function destroyBoard(
       .withIndex("by_board_status", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pendingDeletes += 1;
     }
@@ -186,6 +207,8 @@ async function destroyBoard(
       .withIndex("by_board", (q) => q.eq("boardId", boardId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.ledgerEntries += 1;
     }
@@ -276,7 +299,7 @@ export async function executePurge(
       .take(100);
     for (const acc of ownedAccounts) {
       if (acc.boardId) {
-        await destroyBoard(ctx, acc.boardId, userId, counts, state);
+        await destroyBoard(ctx, acc.boardId, userId, counts, state, acc.accountId);
         // Budget exhausted mid-board: keep the account row so a continuation
         // can still reach (and finish destroying) its board. Deleting it now
         // would orphan the remaining board rows forever.
@@ -295,13 +318,15 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       const board: Doc<"accountBoards"> | null = await ctx.db
         .query("accountBoards")
         .withIndex("by_boardId", (q) => q.eq("boardId", row.boardId))
         .unique();
       if (board) {
         if (board.ownerId === userId) {
-          await destroyBoard(ctx, row.boardId, userId, counts, state);
+          await destroyBoard(ctx, row.boardId, userId, counts, state, board.accountId);
           // Stop touching this batch once the transaction budget is spent.
           if (state.exhausted) break;
         } else {
@@ -348,6 +373,8 @@ export async function executePurge(
         .withIndex("by_board_status", (q) => q.eq("boardId", board.boardId))
         .take(250);
       for (const row of batch) {
+        // F18: stop inside the batch, not only between 250-row batches.
+        if (await outOfBudget(ctx, state)) break;
         await ctx.db.delete(row._id);
         counts.pendingDeletes += 1;
       }
@@ -376,6 +403,8 @@ export async function executePurge(
           .withIndex("by_board", (q) => q.eq("boardId", board.boardId))
           .take(250);
         for (const row of batch) {
+          // F18: stop inside the batch, not only between 250-row batches.
+          if (await outOfBudget(ctx, state)) break;
           await ctx.db.delete(row._id);
           counts.ledgerEntries += 1;
         }
@@ -395,6 +424,8 @@ export async function executePurge(
       .withIndex("by_fromUser", (q) => q.eq("fromUserId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.invites += 1;
     }
@@ -409,6 +440,8 @@ export async function executePurge(
         )
         .take(250);
       for (const row of batch) {
+        // F18: stop inside the batch, not only between 250-row batches.
+        if (await outOfBudget(ctx, state)) break;
         await ctx.db.delete(row._id);
         counts.invites += 1;
       }
@@ -423,6 +456,8 @@ export async function executePurge(
       .withIndex("by_requestedBy", (q) => q.eq("requestedBy", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pendingDeletes += 1;
     }
@@ -436,6 +471,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.pushSubscriptions += 1;
     }
@@ -448,6 +485,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.lineIdentities += 1;
     }
@@ -469,6 +508,8 @@ export async function executePurge(
       .withIndex("by_user", (q) => q.eq("userId", userId))
       .take(250);
     for (const row of batch) {
+      // F18: stop inside the batch, not only between 250-row batches.
+      if (await outOfBudget(ctx, state)) break;
       await ctx.db.delete(row._id);
       counts.profiles += 1;
     }

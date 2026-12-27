@@ -1,7 +1,7 @@
 // components/settings/data-backup-card.tsx
 'use client';
 
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Download, Upload, Shield, Trash2, AlertCircle, KeyRound, Eye, EyeOff, Database } from 'lucide-react';
 import { Card } from '@/components/ui/card';
 import { Button } from '@/components/ui/button';
@@ -100,6 +100,12 @@ export function DataBackupCard({
   const [syncStatus, setSyncStatus] = useState<Status>('idle');
   const [changePasswordOpen, setChangePasswordOpen] = useState(false);
   const [localVaultOpen, setLocalVaultOpen] = useState(false);
+  // F32: localStorage is client-only — read it after mount (and whenever the
+  // vault modal closes) so SSR and the first client render agree.
+  const [vaultHasPassword, setVaultHasPassword] = useState(false);
+  useEffect(() => {
+    setVaultHasPassword(hasLocalPassword());
+  }, [localVaultOpen]);
   
   const deleteAllSnapshotsMut = useMutation(api.snapshots.deleteAllUserSnapshots);
   const purgeAccountDataMut = useMutation(api.purge.purgeMyAccountData);
@@ -611,7 +617,7 @@ export function DataBackupCard({
                 onClick={() => setLocalVaultOpen(true)}
                 className="text-xs font-semibold text-amber-400 hover:text-amber-300"
               >
-                {typeof window !== 'undefined' && hasLocalPassword() ? 'Manage PIN / Password' : 'Set Master Password'}
+                {vaultHasPassword ? 'Manage PIN / Password' : 'Set Master Password'}
               </button>
             </div>
             <p className="text-xs text-white/50">Protect device-stored budgets with master PIN or password without cloud accounts.</p>
