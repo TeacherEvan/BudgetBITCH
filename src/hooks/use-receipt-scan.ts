@@ -17,6 +17,11 @@ import { addExpense, updateExpense } from '../lib/db/stores/expenses-store';
 import { generateId } from '../lib/db/local-db';
 import { categorizeReceipt } from '../../convex/lib/receipt/categorize';
 import { mapCategory } from '../lib/receipt/map-category';
+import {
+  extractReceiptErrorMessage,
+  normalizeAnswerDate,
+  stripInvalidAnswersForRetry,
+} from '../lib/receipt/answer-validation';
 import type { ScrapeResult } from '../../convex/lib/receipt/types';
 import type { ReceiptLineItem } from '@/lib/types/budget';
 import { toISODate } from '@/lib/utils/date';
@@ -53,16 +58,35 @@ export function useReceiptScan() {
     try {
       const queuedDrafts = await getAllOfflineDrafts();
       for (const queuedDraft of queuedDrafts) {
+        const buildSyncArgs = (answers?: Record<string, string>) => ({
+          clientDraftId: queuedDraft.clientDraftId,
+          payload: queuedDraft.payload as OfflineReceiptDraft['payload'],
+          ...(answers !== undefined ? { answers } : {}),
+          ...(queuedDraft.confirmed !== undefined ? { confirmed: queuedDraft.confirmed } : {}),
+        });
         try {
-          const syncArgs = {
-            clientDraftId: queuedDraft.clientDraftId,
-            payload: queuedDraft.payload as OfflineReceiptDraft['payload'],
-            ...(queuedDraft.answers ? { answers: queuedDraft.answers } : {}),
-            ...(queuedDraft.confirmed !== undefined ? { confirmed: queuedDraft.confirmed } : {}),
-          };
-          await syncOfflineDraftMutation(syncArgs);
+          await syncOfflineDraftMutation(buildSyncArgs(queuedDraft.answers));
           await deleteOfflineDraft(queuedDraft.clientDraftId);
         } catch (error) {
+          const stripped = stripInvalidAnswersForRetry(queuedDraft.answers, error);
+          if (stripped.changed) {
+            try {
+              await updateOfflineDraft(queuedDraft.clientDraftId, {
+                answers: stripped.nextAnswers,
+              });
+              await syncOfflineDraftMutation(buildSyncArgs(stripped.nextAnswers));
+              await deleteOfflineDraft(queuedDraft.clientDraftId);
+            } catch (retryError) {
+              console.error(
+                'Failed to sync offline draft after stripping invalid answers; it will remain queued for retry.',
+                {
+                  clientDraftId: queuedDraft.clientDraftId,
+                  error: retryError,
+                },
+              );
+            }
+            continue;
+          }
           // Keep failed drafts queued for the next reconnect attempt, but log for visibility.
           console.error(
             'Failed to sync offline draft; it will remain queued for retry.',
@@ -164,6 +188,7 @@ export function useReceiptScan() {
     async (answers: Record<string, string>): Promise<void> => {
       const current = draftRef.current;
       if (!current?.draftId) return;
+      setError(null);
       try {
         if (typeof navigator !== 'undefined' && navigator.onLine) {
           const updated = await answerMutation({
@@ -182,15 +207,39 @@ export function useReceiptScan() {
           setDraft(merged);
         } else {
           const queuedDraft = await getOfflineDraft(current.draftId);
-          if (queuedDraft) {
+          const normalizedAnswers: Record<string, string> = { ...answers };
+          if ('date' in answers) {
+            const rawDate = String(answers.date ?? '').slice(0, 200).trim();
+            if (!rawDate) {
+              delete normalizedAnswers.date;
+            } else {
+              const currencyHint =
+                answers.currency?.trim() ||
+                queuedDraft?.answers?.currency?.trim() ||
+                (typeof current.fields?.currency?.value === 'string'
+                  ? current.fields.currency.value.trim()
+                  : '') ||
+                'USD';
+              const validDate = normalizeAnswerDate(rawDate, currencyHint);
+              if (validDate === null) {
+                throw new Error(`Invalid date for answer: ${rawDate}`);
+              }
+              normalizedAnswers.date = validDate;
+            }
+          }
+          if (queuedDraft && Object.keys(normalizedAnswers).length > 0) {
             await updateOfflineDraft(current.draftId, {
-              answers: { ...(queuedDraft.answers ?? {}), ...answers },
+              answers: { ...(queuedDraft.answers ?? {}), ...normalizedAnswers },
             });
           }
         }
       } catch (err: unknown) {
-        const msg = err instanceof Error ? err.message : String(err);
+        const msg = extractReceiptErrorMessage(
+          err,
+          err instanceof Error ? err.message : String(err),
+        );
         setError(msg);
+        throw err;
       }
     },
     [answerMutation]

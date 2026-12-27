@@ -4,6 +4,7 @@ import React, { useEffect, useId, useRef, useState } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { useHaptic } from '@/hooks/use-haptic';
 import { useDialogFocus } from '@/hooks/use-dialog-focus';
+import { extractReceiptErrorMessage } from '@/lib/receipt/answer-validation';
 import type { Question } from '../../../convex/lib/receipt/types';
 
 export type ReceiptVerifySheetProps = {
@@ -35,6 +36,9 @@ export function ReceiptVerifySheet({
   const questionsRef = useRef<Question[]>(questions);
   questionsRef.current = questions;
   const [submitting, setSubmitting] = useState(false);
+  const [submitError, setSubmitError] = useState<string | null>(null);
+  const isOpenRef = useRef(isOpen);
+  isOpenRef.current = isOpen;
   const haptic = useHaptic();
 
   useEffect(() => {
@@ -44,6 +48,7 @@ export function ReceiptVerifySheet({
       setAnsweredFields(reset);
       setInputValue('');
       setSubmitting(false);
+      setSubmitError(null);
     }
   }, [isOpen]);
 
@@ -54,12 +59,14 @@ export function ReceiptVerifySheet({
   const handleSubmit = async (val: string) => {
     if (!currentQ || submitting) return;
     const field = currentQ.field;
+    setSubmitError(null);
     setSubmitting(true);
     haptic.trigger('selection');
     try {
       // Await the answer before advancing or finishing. Otherwise the last
       // correction can be shadowed by the stale draft captured by onFinish.
       await onAnswer({ [field]: val });
+      if (!isOpenRef.current) return;
       const nextAnswered = new Set(answeredRef.current);
       nextAnswered.add(field);
       answeredRef.current = nextAnswered;
@@ -71,17 +78,22 @@ export function ReceiptVerifySheet({
       if (remaining.length === 0) {
         onFinish();
       }
+    } catch (err: unknown) {
+      if (!isOpenRef.current) return;
+      setSubmitError(extractReceiptErrorMessage(err));
     } finally {
       setSubmitting(false);
     }
   };
 
   const handleCancelOrSkip = () => {
+    setSubmitError(null);
     haptic.trigger('light');
     onCancel();
   };
 
   const headingId = useId();
+  const errorId = useId();
   const dialogRef = useRef<HTMLDivElement | null>(null);
   useDialogFocus({
     isOpen: showSheet,
@@ -135,6 +147,16 @@ export function ReceiptVerifySheet({
           )}
 
           <h2 id={headingId} className="mb-2 text-lg font-bold">{currentQ.prompt}</h2>
+
+          {submitError && (
+            <p
+              id={errorId}
+              role="alert"
+              className="mt-2 rounded-xl border border-rose-400/30 bg-rose-500/10 px-3 py-2 text-sm text-rose-300"
+            >
+              {submitError}
+            </p>
+          )}
 
           {currentQ.kind === 'choice' && (
             <div className="mt-4 space-y-2.5">
@@ -198,7 +220,12 @@ export function ReceiptVerifySheet({
                 type="text"
                 inputMode={currentQ.inputType === 'amount' ? 'decimal' : 'text'}
                 value={inputValue}
-                onChange={(e) => setInputValue(e.target.value)}
+                onChange={(e) => {
+                  setInputValue(e.target.value);
+                  if (submitError) setSubmitError(null);
+                }}
+                aria-invalid={submitError ? true : undefined}
+                aria-describedby={submitError ? errorId : undefined}
                 className="w-full min-h-[48px] rounded-xl bg-[var(--surface-layer-3)] px-4 text-[var(--text-1)] border border-[var(--border-neutral)] focus:outline-none focus:ring-2 focus:ring-[var(--accent)] font-mono tabular-nums shadow-[var(--specular-top-subtle)]"
                 placeholder="Type value..."
                 autoFocus

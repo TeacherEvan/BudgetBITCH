@@ -1,5 +1,6 @@
 import { render, screen, fireEvent, waitFor, act } from '@testing-library/react';
 import { describe, expect, test, vi, beforeEach } from 'vitest';
+import { ConvexError } from 'convex/values';
 import { ReceiptVerifySheet } from './receipt-verify-sheet';
 import type { Question } from '../../../convex/lib/receipt/types';
 
@@ -432,5 +433,177 @@ describe('ReceiptVerifySheet component', () => {
     );
 
     expect(document.activeElement).toBe(trigger);
+  });
+
+  // Guards regression: Pass 6 #1 — rejected onAnswer must surface inline error,
+  // keep field unanswered, preserve input, and never call onFinish.
+  test('surfaces inline ConvexError when onAnswer rejects without advancing or clearing input', async () => {
+    const dateQuestion: Question = {
+      kind: 'entry',
+      field: 'date',
+      prompt: 'Enter date',
+      inputType: 'date',
+    };
+    const onAnswer = vi
+      .fn()
+      .mockRejectedValueOnce(new ConvexError('Invalid date for answer: 1/8/2026'))
+      .mockRejectedValueOnce({
+        data: 'Invalid date for answer: bad',
+        message: '[CONVEX M(receipts:answer)] Server Error',
+      });
+    const onFinish = vi.fn();
+
+    render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[dateQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    const input = screen.getByPlaceholderText('Type value...');
+    fireEvent.change(input, { target: { value: '1/8/2026' } });
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }));
+    });
+
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid date for answer: 1/8/2026');
+    expect(screen.getByText('Enter date')).toBeInTheDocument();
+    expect(input).toHaveValue('1/8/2026');
+    expect(screen.getByRole('button', { name: /submit/i })).not.toBeDisabled();
+    expect(onFinish).not.toHaveBeenCalled();
+
+    // Second rejection prefers object `.data` over generic `.message`.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Invalid date for answer: bad');
+    expect(onFinish).not.toHaveBeenCalled();
+  });
+
+  test('clears inline submit error on input change, new submission retry, and sheet close', async () => {
+    const dateQuestion: Question = {
+      kind: 'entry',
+      field: 'date',
+      prompt: 'Enter date',
+      inputType: 'date',
+    };
+    const onAnswer = vi
+      .fn()
+      .mockRejectedValueOnce(new ConvexError('Invalid date for answer: 1/8/2026'))
+      .mockResolvedValueOnce(undefined);
+    const onFinish = vi.fn();
+
+    const { rerender } = render(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[dateQuestion]}
+        onAnswer={onAnswer}
+        onFinish={onFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    const input = screen.getByPlaceholderText('Type value...');
+    fireEvent.change(input, { target: { value: '1/8/2026' } });
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }));
+    });
+    expect(screen.getByRole('alert')).toBeInTheDocument();
+
+    // Editing input clears the inline error.
+    fireEvent.change(input, { target: { value: '2026-08-01' } });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+
+    // Retrying with a valid date succeeds and finishes.
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /submit/i }));
+    });
+    expect(onAnswer).toHaveBeenLastCalledWith({ date: '2026-08-01' });
+    expect(onFinish).toHaveBeenCalledTimes(1);
+
+    // Retry on confirm question clears previous error and succeeds.
+    const confirmOnAnswer = vi
+      .fn()
+      .mockRejectedValueOnce(new ConvexError('Server rejected'))
+      .mockResolvedValueOnce(undefined);
+    const confirmOnFinish = vi.fn();
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={false}
+        questions={[confirmQuestion]}
+        onAnswer={confirmOnAnswer}
+        onFinish={confirmOnFinish}
+        onCancel={vi.fn()}
+      />
+    );
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion]}
+        onAnswer={confirmOnAnswer}
+        onFinish={confirmOnFinish}
+        onCancel={vi.fn()}
+      />
+    );
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Server rejected');
+
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }));
+    });
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
+    expect(confirmOnFinish).toHaveBeenCalledTimes(1);
+
+    // Closing and reopening clears any lingering submit error.
+    const closeOnAnswer = vi.fn().mockRejectedValueOnce(new ConvexError('Still failing'));
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={false}
+        questions={[confirmQuestion]}
+        onAnswer={closeOnAnswer}
+        onFinish={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion]}
+        onAnswer={closeOnAnswer}
+        onFinish={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    await act(async () => {
+      fireEvent.click(screen.getByRole('button', { name: /confirm/i }));
+    });
+    expect(screen.getByRole('alert')).toHaveTextContent('Still failing');
+
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={false}
+        questions={[confirmQuestion]}
+        onAnswer={closeOnAnswer}
+        onFinish={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    rerender(
+      <ReceiptVerifySheet
+        isOpen={true}
+        questions={[confirmQuestion]}
+        onAnswer={closeOnAnswer}
+        onFinish={vi.fn()}
+        onCancel={vi.fn()}
+      />
+    );
+    expect(screen.queryByRole('alert')).not.toBeInTheDocument();
   });
 });
