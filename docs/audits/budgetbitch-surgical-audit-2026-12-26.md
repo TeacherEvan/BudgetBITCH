@@ -343,3 +343,30 @@ Remediation for the 4 findings returned by the second read-only review (`agy-rev
 | `npm test` | `Test Files  150 passed (150)` / `Tests  946 passed (946)` (`Duration  123.07s`) |
 | `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  319 passed (319)` (`Duration  10.37s`) |
 | `npm run build` | `✓ Compiled successfully in 5.9s` / `✓ Finished TypeScript in 19.9s` / `✓ Generating static pages using 3 workers (19/19) in 417ms` |
+
+---
+
+## Pass 6 — receipt answer validation hardening (`0374398`)
+
+Resumed mid-flight after the background remediation run was interrupted (quota cut the session at ~22:34 on 2026-12-26). The work-in-progress in the tree was completed, verified and committed:
+
+| Change | Fix | Tests |
+| :--- | :--- | :--- |
+| New `src/lib/receipt/answer-validation.ts` | `normalizeAnswerDate` mirrors the server's accepted date shapes and rejects invalid/future dates client-side before an offline answer is queued; `extractReceiptErrorMessage` unwraps `ConvexError` envelopes; `stripInvalidAnswersForRetry` removes only non-retryable invalid-answer fields so a queued draft cannot wedge the offline flush loop. | `src/lib/receipt/answer-validation.test.ts` |
+| `src/hooks/use-receipt-scan.ts` | Offline answers normalise the `date` field (with the currency hint) before queueing; `flushOfflineDrafts` strips the rejected field and retries once instead of leaving the draft wedged; answer errors are re-thrown so the sheet can display them. | `src/hooks/use-receipt-scan.test.tsx` |
+| `src/components/receipt/receipt-verify-sheet.tsx` | Submit failures render an inline `role="alert"` message; the error resets on reopen/cancel; completions that arrive after the sheet closes are ignored (`isOpenRef`). | `src/components/receipt/receipt-verify-sheet.test.tsx` |
+
+### Pass 6 verification (record of truth — GitHub Actions is billing-locked)
+
+| Gate | Exact Result |
+| :--- | :--- |
+| `npm run lint` | `✖ 15 problems (0 errors, 15 warnings)` |
+| `npm run typecheck` | exit 0 (`tsc --noEmit`) |
+| `node scripts/check-idb-stores.mjs` | OK — all 9 USER_DATA_STORES entries have a createObjectStore() call |
+| `node scripts/check-csp-hosts.mjs` | OK — 5 literal hosts across 276 source files all allowed |
+| `node scripts/check-stale-bug-comments.mjs` | ✅ no stale bug comments in 250 test file(s) |
+| `node scripts/check-convex-imports.mjs` | ✅ Convex import guard: all relative imports resolve |
+| `TZ=UTC` focused client tests | `Test Files  3 passed (3)` / `Tests  38 passed (38)` (`Duration  2.76s`) |
+| `npm test` | `Test Files  151 passed (151)` / `Tests  960 passed (960)` (`Duration  87.14s`) |
+| `npm run test:convex` | `Test Files  38 passed (38)` / `Tests  319 passed (319)` |
+| `npm run build` | `✓ Compiled successfully in 6.9s` / `✓ Finished TypeScript in 7.7s` / `✓ Generating static pages (19/19) in 386ms` |
